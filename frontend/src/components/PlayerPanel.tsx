@@ -47,10 +47,14 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
     name: `${g.home ? "vs" : "@"} ${g.opp}`, date: shortDate(g.game_date), v: Number(g[col]), min: g.min,
   }));
 
+  const compactCurve = pl?.sim_curves?.[pick.market];
+
   // Líneas .5 disponibles desde la simulación Monte Carlo (incluye línea derecha y parlay baja si existe)
   const options = useMemo(() => {
     const set = new Set<number>();
-    if (pick.sim_curve && pick.sim_curve.length) {
+    if (compactCurve && compactCurve.length) {
+      for (const pt of compactCurve) set.add(pt[0]);
+    } else if (pick.sim_curve && pick.sim_curve.length) {
       for (const pt of pick.sim_curve) set.add(pt.line);
     } else {
       const span = pick.market === "PTS" || pick.market === "PRA" || pick.market === "PR" || pick.market === "PA" ? 8 : 4;
@@ -62,9 +66,9 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
     set.add(pick.line);
     if (pick.parlay_alt) set.add(pick.parlay_alt.line);
     return [...set].sort((a, b) => a - b);
-  }, [pick.sim_curve, pick.line, pick.parlay_alt, pick.market]);
+  }, [compactCurve, pick.sim_curve, pick.line, pick.parlay_alt, pick.market]);
 
-  const prob = line === pick.line && sliderSide === pick.side ? pick.p_model / 100 : probAt(pick, line, sliderSide);
+  const prob = line === pick.line && sliderSide === pick.side ? pick.p_model / 100 : probAt(pick, line, sliderSide, compactCurve);
   const fair = fairOddsFromProb(prob);
 
   const h5 = hits(games.slice(0, 5), pick.market, line, over);
@@ -79,12 +83,16 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
   const yMax = Math.max(line, ...chart.map((c) => c.v), 1) * 1.15;
   const yTop = yMax > 20 ? Math.ceil(yMax / 5) * 5 : yMax > 6 ? Math.ceil(yMax / 2) * 2 : Math.ceil(yMax);
 
-  const vol = pick.tech_breakdown?.shooting_volume;
-  const rebAll = pick.tech_breakdown?.rebounds_allowed;
-  const paceInfo = pick.tech_breakdown?.pace;
-  const teamH2h = pick.team_h2h;
-  const myVenue = pick.home ? pick.venue_form?.home_season : pick.venue_form?.away_season;
-  const oppVenue = pick.home ? pick.opp_venue_form?.away_season : pick.opp_venue_form?.home_season;
+  const vol = pl?.tech?.shooting_volume ?? pick.tech_breakdown?.shooting_volume;
+  const rebAll = pl?.tech?.rebounds_allowed ?? pick.tech_breakdown?.rebounds_allowed;
+  const paceInfo = pl?.tech?.pace ?? pick.tech_breakdown?.pace;
+  const teamH2h = pl?.team_h2h ?? pick.team_h2h;
+  const vForm = pl?.venue_form ?? pick.venue_form;
+  const oppVForm = pl?.opp_venue_form ?? pick.opp_venue_form;
+  const myVenue = pick.home ? vForm?.home_season : vForm?.away_season;
+  const oppVenue = pick.home ? oppVForm?.away_season : oppVForm?.home_season;
+  const referees = pl?.referees ?? pick.referees;
+  const standings = pl?.standings ?? pick.standings;
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/70 p-4 md:p-8" onClick={onClose}>
@@ -265,9 +273,9 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
               <Ctx t={`Forma ${pick.team} (${pick.home ? "en casa" : "de visita"})`} v={myVenue ? `${myVenue.w}-${myVenue.l} (dif. ${myVenue.net > 0 ? "+" : ""}${myVenue.net}) · ${pick.form ? `L10 ${pick.form.w}-${pick.form.l}` : ""}` : "—"} />
               <Ctx t={`Forma ${pick.opp} (${pick.home ? "de visita" : "en casa"})`} v={oppVenue ? `${oppVenue.w}-${oppVenue.l} (dif. ${oppVenue.net > 0 ? "+" : ""}${oppVenue.net}) · ${pick.opp_form ? `L10 ${pick.opp_form.w}-${pick.opp_form.l}` : ""}` : "—"} />
               <Ctx t="H2H equipo vs rival" v={teamH2h?.n ? `${teamH2h.wins}-${teamH2h.losses} (${teamH2h.n} j.) · dif. ${teamH2h.avg_diff! > 0 ? "+" : ""}${teamH2h.avg_diff} · total ${teamH2h.avg_total}` : "Sin datos suficientes"} />
-              <Ctx t="Árbitros asignados" v={pick.referees ? `${pick.referees.officials.join(", ")} · ${pick.referees.label}` : "Aún sin publicación oficial"} />
+              <Ctx t="Árbitros asignados" v={referees ? `${referees.officials.join(", ")} · ${referees.label}` : "Aún sin publicación oficial"} />
               <Ctx t="Tabla / Fatiga / Viaje" v={[
-                pick.standings ? `#${pick.standings.conf_rank} ${pick.standings.conf} (${pick.standings.wins}-${pick.standings.losses})` : null,
+                standings ? `#${standings.conf_rank} ${standings.conf} (${standings.wins}-${standings.losses})` : null,
                 pick.b2b ? "B2B" : pick.three_in_four ? "3 en 4" : "descansado",
                 pick.long_road_trip ? `gira #${pick.road_trip_len}` : null,
                 pick.altitude ? `altitud (${pick.altitude_venue})` : null,

@@ -82,7 +82,10 @@ def _row_from_pick(date_iso: str, p: dict, mode: str, started: set, now: str) ->
         "tier": p.get("tier", "SÓLIDO"),
         "risk": p["risk"],
         "score": p.get("parlay_score", p.get("rank_score", p.get("conf", 0.0))) if mode == "parlay_baja" else p.get("rank_score", p.get("conf", 0.0)),
-        "risks": json.dumps([r["label"] for r in p.get("risks", [])[:3]], ensure_ascii=False),
+        "risks": json.dumps(
+            [r["label"] for r in p.get("risks", [])[:3]] if p.get("risks") else ([p["top_risk"]] if p.get("top_risk") else []),
+            ensure_ascii=False,
+        ),
         "consistent": int(bool(p.get("consistent", mode == "parlay_baja"))),
         "start_utc": p.get("start_utc"),
         "inflated": int(bool(p.get("inflated", False))),

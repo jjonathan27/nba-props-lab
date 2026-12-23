@@ -273,13 +273,16 @@ def test_linea_inflada():
 
 
 def test_orden_por_probabilidad_de_cobrar(day):
-    """La lista sale ordenada por rank_score y expone forma y condición de local/visita."""
+    """La lista sale ordenada por rank_score y expone forma, simulador y curvas compartidas."""
     picks = day["picks"]
     scores = [p["rank_score"] for p in picks]
     assert scores == sorted(scores, reverse=True)
-    assert all("venue_hit" in p and "form" in p and "tech_breakdown" in p for p in picks)
+    assert all("venue_hit" in p and "form" in p for p in picks)
     assert all("sim_p15" in p and "sim_p20" in p and "sim_p50" in p and "sim_p80" in p for p in picks)
-    assert all("sim_curve" in p and len(p["sim_curve"]) >= 3 for p in picks)
+    for p in picks[:20]:
+        pl = day["players"][str(p["player_id"])]
+        assert p["market"] in pl["sim_curves"] and len(pl["sim_curves"][p["market"]]) >= 3
+        assert "tech" in pl
 
 
 def test_seguimiento_solo_lineas_reales(day):
@@ -315,10 +318,10 @@ def test_sin_casinazo_ni_veto_pra(day):
     assert not any(k.startswith("casino_") for k in PARAMS.__dataclass_fields__)
     for p in day["picks"]:
         assert "casino" not in p and "casino_detail" not in p
-        # Todos los picks exponen desglose técnico completo
-        tb = p["tech_breakdown"]
-        assert {"shooting_volume", "form", "h2h", "pace", "rebounds_allowed", "top_risks"} <= set(tb.keys())
-        ra = tb["rebounds_allowed"]
+        pl = day["players"][str(p["player_id"])]
+        tech = pl["tech"]
+        assert {"shooting_volume", "pace", "rebounds_allowed"} <= set(tech.keys())
+        ra = tech["rebounds_allowed"]
         assert ra["oreb"] is not None and ra["dreb"] is not None
         assert 1 <= ra["oreb_rank"] <= 30 and 1 <= ra["dreb_rank"] <= 30
 

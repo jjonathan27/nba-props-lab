@@ -108,13 +108,39 @@ export const SLIDER: Record<string, { step: number; range: number }> = {
 };
 export const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 
-/** Probabilidad del pick en otra línea: usa la curva Monte Carlo si existe, con respaldo analítico. */
+/** Probabilidad del pick en otra línea: usa la curva Monte Carlo compacta [line, p_over] si existe, con respaldo analítico. */
 export function probAt(
   p: { proj: number; sd: number; discrete: boolean; line: number; side: Side; p_model: number; sim_curve?: { line: number; p_over: number; p_under: number }[] },
   line: number,
   sideOverride?: Side,
+  compactCurve?: [number, number][],
 ) {
   const s = sideOverride ?? p.side;
+  if (compactCurve && compactCurve.length) {
+    const exact = compactCurve.find((pt) => Math.abs(pt[0] - line) < 1e-6);
+    if (exact) {
+      const po = exact[1] / 100;
+      return clamp(s === "OVER" ? po : 1 - po, 0.02, 0.98);
+    }
+    if (line <= compactCurve[0][0]) {
+      const po = compactCurve[0][1] / 100;
+      return clamp(s === "OVER" ? po : 1 - po, 0.02, 0.98);
+    }
+    const last = compactCurve[compactCurve.length - 1];
+    if (line >= last[0]) {
+      const po = last[1] / 100;
+      return clamp(s === "OVER" ? po : 1 - po, 0.02, 0.98);
+    }
+    for (let i = 0; i < compactCurve.length - 1; i++) {
+      const [la, pa] = compactCurve[i];
+      const [lb, pb] = compactCurve[i + 1];
+      if (line >= la && line <= lb) {
+        const t = (line - la) / Math.max(1e-9, lb - la);
+        const po = (pa + t * (pb - pa)) / 100;
+        return clamp(s === "OVER" ? po : 1 - po, 0.02, 0.98);
+      }
+    }
+  }
   if (p.sim_curve && p.sim_curve.length) {
     const exact = p.sim_curve.find((pt) => Math.abs(pt.line - line) < 1e-6);
     if (exact) return clamp((s === "OVER" ? exact.p_over : exact.p_under) / 100, 0.02, 0.98);

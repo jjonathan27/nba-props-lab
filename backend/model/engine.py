@@ -1155,6 +1155,7 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
 
     rows: list[dict] = []
     p_rows: list[dict] = []
+    sim_curves_map: dict[str, list[list[float]]] = {}
     pm_props = t.get("pm_props") or {}
 
     for market in MARKETS:
@@ -1499,53 +1500,23 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                             if over else
                             f"Pick de piso: P80 histórico {cons['floor']:.1f} bajo {line} ({cons['hits']}/{cons['n']} temp.).")] + reasons[:3]
 
-            # Desglose técnico estructurado (siempre presente)
-            tech_breakdown = {
-                "shooting_volume": {
-                    "fga_l5": _r(base_ctx["fga_l5"]), "fga_s": _r(base_ctx["fga_s"]),
-                    "fg3a_l5": _r(base_ctx["fg3a_l5"]), "fg3a_s": _r(base_ctx["fg3a_s"]),
-                    "fta_l5": _r(base_ctx["fta_l5"]), "fta_s": _r(base_ctx["fta_s"]),
-                    "min_l5": _r(min_l5), "min_l10": _r(min_l10), "min_s": _r(min_s),
-                    "min_cv": round(min_cv, 3),
-                },
-                "form": {
-                    "l5": _r(l5), "l10": _r(l10), "season": _r(_m(vals)),
-                    "team_form": form_me, "opp_form": form_op,
-                    "team_venue": vf_me.get("home_season" if t["home"] else "away_season"),
-                    "team_venue_l10": vf_me.get("home_l10" if t["home"] else "away_l10"),
-                    "opp_venue": vf_op.get("away_season" if t["home"] else "home_season"),
-                    "opp_venue_l10": vf_op.get("away_l10" if t["home"] else "home_l10"),
-                },
-                "h2h": {
-                    "player_n": c["h2h_n"], "player_mean": _r(h2h_mean),
-                    "player_hits": f"{c['h2h_hits'][side]}/{c['h2h_n']}" if c["h2h_n"] else "—",
-                    "team_h2h": th2h,
-                },
-                "pace": {
-                    "opp_pace": _r(op["pace"]), "opp_pace_l10": _r(op["pace_l10"]),
-                    "opp_pace_rank": int(op["pace_rank"]), "game_pace": _r(game_pace),
-                },
-                "rebounds_allowed": {
-                    "reb": _r(op["reb_allowed"]), "reb_rank": int(op["reb_allowed_rank"]),
-                    "oreb": _r(op["oreb_allowed"]), "oreb_rank": int(op["oreb_allowed_rank"]),
-                    "dreb": _r(op["dreb_allowed"]), "dreb_rank": int(op["dreb_allowed_rank"]),
-                },
-                "top_risks": risks[:4],
-            }
-
-            pick_details = details + [
+            # Detalles compactos específicos del mercado (el resto vive una sola vez en players[pid])
+            pick_details = [
                 ["Consistencia", f"{cons['score']:.0f}/100 · cumplió {cons['hits']}/{cons['n']} · CV {0 if cons['cv'] is None else cons['cv']:.0%}"],
-                ["Forma de equipos", f"{t['team']}: {_form_txt(form_me)} ({_venue_txt(vf_me, t['home'])}) · {t['opp']}: {_form_txt(form_op)} ({_venue_txt(vf_op, not t['home'])})"],
                 ["Como " + ("local" if t["home"] else "visitante"),
                  f"cumplió {round(100 * venue_hit)}% " + (f"en {len(cond_vals)} partidos" if len(cond_vals) >= 5 else "(pocos partidos: se usa temporada)")],
+                ["Defensa rival en " + MARKET_LABELS[market].lower(),
+                 " · ".join(f"{v:.1f} {COMP_LABEL[k]} (#{r}/30){e}" for k, r, v, e in c["def_parts"])],
                 ["Simulación Monte Carlo", f"{sim_res['n_sims']} iteraciones · P15 {sim_sum['p15']:.1f} · P20 {sim_sum['p20']:.1f} · P50 {sim_sum['p50']:.1f} · P80 {sim_sum['p80']:.1f}"],
             ]
 
-            sim_curve = sim.build_sim_curve(
-                draws, line, market,
-                p_over_offset=(p_cal - p_sim_side) if over else (p_sim_side - p_cal),
-                extra_lines=extra_curve,
-            )
+            if over:
+                raw_curve = sim.build_sim_curve(
+                    draws, line, market,
+                    p_over_offset=(p_cal - p_sim_side),
+                    extra_lines=extra_curve,
+                )
+                sim_curves_map[market] = [[pt["line"], pt["p_over"]] for pt in raw_curve]
 
             pick_obj = {
                 "id": f"{pid}-{market}-{side}", "player_id": int(pid), "player": name, "position": position,
@@ -1563,7 +1534,6 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                 "sim_prob": round(100.0 * p_sim_side, 1),
                 "sim_n": sim_res["n_sims"], "blowout_pct": sim_res["blowout_pct"],
                 "foul_trouble_pct": sim_res["foul_trouble_pct"],
-                "sim_curve": sim_curve,
                 "edge": round((proj - line) if over else (line - proj), 2),
                 "edge_pct": round(100 * ((proj - line) if over else (line - proj)) / max(line, 0.5), 1),
                 "p_model": round(100 * p_win, 1), "p_push": round(100 * p_push, 1),
@@ -1583,9 +1553,6 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                 "rank_score": round(rank_score, 1), "irregular": bool(irregular and not floor_pick),
                 "venue_hit": round(100 * venue_hit), "venue_n": int(len(cond_vals)) if len(cond_vals) >= 5 else 0,
                 "form": form_me, "opp_form": form_op,
-                "venue_form": vf_me, "opp_venue_form": vf_op,
-                "team_h2h": th2h, "standings": t.get("standings"), "opp_standings": t.get("opp_standings"),
-                "importance": t.get("importance"), "referees": ref_crew,
                 "role_regress": bool(role_regress),
                 "risks": risks, "reasons": reasons, "trap": bool(c.get("trap")) and not over,
                 "status": status, "status_comment": status_comment,
@@ -1594,7 +1561,7 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                 "factors": {"split": round(f_split, 3), "h2h": round(f_h2h, 3), "pace": round(f_pace, 3),
                             "vegas": round(f_vegas, 3), "defense": round(f_def, 3), "fatigue": round(f_fat, 3),
                             "vacancy": round(f_vac, 3), "base": round(base, 2)},
-                "details": pick_details, "tech_breakdown": tech_breakdown,
+                "details": pick_details,
                 "consistency": cons["score"], "consistent": cons["ok"],
                 "floor_pick": floor_pick, "minutes_safe": minutes_safe,
                 "inflated": inflated, "normal_level": _r(med), "vac_evidence": vac_evidence,
@@ -1606,7 +1573,7 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
             }
             rows.append(pick_obj)
 
-            # Emitir registro independiente para el modo "Líneas bajas (1.30+)" (lado OVER)
+            # Registro compacto para "Líneas bajas (1.30+)" (detalles viven en players[pid] y pick padre)
             if over and parlay_alt is not None:
                 p_low_risks = list(risks)
                 top_risk = p_low_risks[0]["label"] if p_low_risks else "Sin riesgos mayores"
@@ -1632,23 +1599,13 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                     "sim_p15": round(sim_sum["p15"], 1), "sim_p20": round(sim_sum["p20"], 1),
                     "sim_p50": round(sim_sum["p50"], 1), "sim_p80": round(sim_sum["p80"], 1),
                     "emp_p20": parlay_alt["emp_p20"],
-                    "sim_n": sim_res["n_sims"], "sim_curve": sim_curve,
                     "hit_l5": parlay_alt["hit_l5"], "hit_l10": parlay_alt["hit_l10"],
                     "hit_l10_pct": parlay_alt["hit_l10_pct"],
                     "hit_season": parlay_alt["hit_season"], "hit_season_pct": parlay_alt["hit_season_pct"],
-                    "h2h": pick_obj["h2h"], "l5": _r(l5), "l10": _r(l10), "season_avg": _r(_m(vals)),
-                    "min_l5": _r(min_l5), "min_s": _r(min_s), "min_cv": round(min_cv, 3),
                     "tier": low_tier, "risk": level, "irregular": bool(irregular and not floor_pick),
                     "status": status, "status_comment": status_comment,
-                    "top_risk": top_risk, "risks": p_low_risks, "reasons": reasons,
-                    "details": pick_details, "tech_breakdown": tech_breakdown,
-                    "blowout_pct": sim_res["blowout_pct"], "foul_trouble_pct": sim_res["foul_trouble_pct"],
-                    "b2b": c["b2b"], "long_road_trip": c["long_road_trip"], "altitude": c["altitude"],
-                    "start_utc": t["start_utc"], "pm_ref": pm_ref, "referees": ref_crew,
-                    "standings": t.get("standings"), "importance": t.get("importance"),
-                    "team_h2h": th2h, "venue_form": vf_me, "opp_venue_form": vf_op,
-                    "form": form_me, "opp_form": form_op, "spread_team": t["spread_team"], "total": t["total"],
-                    "parlay_alt": parlay_alt,
+                    "top_risk": top_risk,
+                    "start_utc": t["start_utc"],
                 })
         _ = over_offset_for_parlay
 
@@ -1659,12 +1616,33 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
         out["game_date"] = out["game_date"].astype(str)
         return out.round(1).to_dict("records")
 
+    player_tech = {
+        "shooting_volume": {
+            "fga_l5": _r(base_ctx["fga_l5"]), "fga_s": _r(base_ctx["fga_s"]),
+            "fg3a_l5": _r(base_ctx["fg3a_l5"]), "fg3a_s": _r(base_ctx["fg3a_s"]),
+            "fta_l5": _r(base_ctx["fta_l5"]), "fta_s": _r(base_ctx["fta_s"]),
+            "min_l5": _r(min_l5), "min_l10": _r(min_l10), "min_s": _r(min_s),
+            "min_cv": round(min_cv, 3),
+        },
+        "pace": {
+            "opp_pace": _r(op["pace"]), "opp_pace_l10": _r(op["pace_l10"]),
+            "opp_pace_rank": int(op["pace_rank"]), "game_pace": _r(game_pace),
+        },
+        "rebounds_allowed": {
+            "reb": _r(op["reb_allowed"]), "reb_rank": int(op["reb_allowed_rank"]),
+            "oreb": _r(op["oreb_allowed"]), "oreb_rank": int(op["oreb_allowed_rank"]),
+            "dreb": _r(op["dreb_allowed"]), "dreb_rank": int(op["dreb_allowed_rank"]),
+        },
+    }
+
     payload = {
         "name": name, "team": t["team"], "opp": t["opp"], "position": position, "home": t["home"],
         "form": t.get("form"), "opp_form": t.get("opp_form"),
         "venue_form": vf_me, "opp_venue_form": vf_op,
         "team_h2h": th2h, "standings": t.get("standings"), "opp_standings": t.get("opp_standings"),
         "importance": t.get("importance"), "referees": ref_crew, "pm_game": t.get("pm_game"),
+        "sim_curves": sim_curves_map,
+        "tech": player_tech,
         "games": pack(cur),  # temporada completa para aciertos exactos en la barra
         "h2h": pack(h2h_g),
         "outs": [o["name"] for o in t["outs"]["fresh"] + t["outs"]["long"]],

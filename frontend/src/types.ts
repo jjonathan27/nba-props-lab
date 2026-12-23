@@ -143,6 +143,12 @@ export interface TechBreakdown {
   top_risks: RiskItem[];
 }
 
+export interface PlayerTech {
+  shooting_volume: TechBreakdown["shooting_volume"];
+  pace: TechBreakdown["pace"];
+  rebounds_allowed: TechBreakdown["rebounds_allowed"];
+}
+
 export interface Pick {
   id: string; player_id: number; player: string; position: string; team: string; opp: string;
   home: boolean; market: string; market_label: string; side: Side; line: number;
@@ -152,14 +158,14 @@ export interface Pick {
   proj: number; sd: number; discrete: boolean; edge: number; edge_pct: number;
   sim_p15: number; sim_p20: number; sim_p50: number; sim_p80: number;
   sim_prob: number; sim_n: number; blowout_pct: number; foul_trouble_pct: number;
-  sim_curve: SimCurvePoint[];
+  sim_curve?: SimCurvePoint[];
   p_model: number; p_push: number; ev: number; ev_real: boolean;
   hit_l5: string; hit_l10: string; hit_l10_pct: number; hit_season: string; h2h: string;
   l5: number | null; l10: number | null; season_avg: number | null; min_l5: number | null; min_s: number | null;
   conf: number; tier: Tier; risk: Risk; risk_score: number; risks: RiskItem[]; reasons: string[];
   trap: boolean; status: string; status_comment: string;
   vacancy: { outs: string[]; boost_pct: number };
-  factors: Record<string, number>; details: [string, string][]; tech_breakdown: TechBreakdown;
+  factors: Record<string, number>; details: [string, string][]; tech_breakdown?: TechBreakdown;
   b2b: boolean; three_in_four: boolean; opp_b2b: boolean;
   road_trip_len: number; long_road_trip: boolean; altitude: boolean; altitude_venue: string | null;
   spread_team: number | null; total: number | null;
@@ -168,9 +174,9 @@ export interface Pick {
   floor_pick: boolean; minutes_safe: boolean; inflated: boolean; normal_level: number | null; vac_evidence: boolean;
   rank_score: number; irregular: boolean; venue_hit: number; venue_n: number; role_regress: boolean;
   form: TeamForm | null; opp_form: TeamForm | null;
-  venue_form: TeamVenueForm | null; opp_venue_form: TeamVenueForm | null;
-  team_h2h: TeamH2H | null; standings: TeamStanding | null; opp_standings: TeamStanding | null;
-  importance: GameImportance | null; referees: RefCrew | null;
+  venue_form?: TeamVenueForm | null; opp_venue_form?: TeamVenueForm | null;
+  team_h2h?: TeamH2H | null; standings?: TeamStanding | null; opp_standings?: TeamStanding | null;
+  importance?: GameImportance | null; referees?: RefCrew | null;
   parlay_alt: ParlayAlt | null;
   start_utc: string | null;
 }
@@ -185,20 +191,10 @@ export interface ParlayPick {
   p_model: number; implied: number; prob_edge_pts: number; parlay_score: number;
   proj: number; sd: number; discrete: boolean;
   sim_p15: number; sim_p20: number; sim_p50: number; sim_p80: number; emp_p20: number;
-  sim_n: number; sim_curve: SimCurvePoint[];
   hit_l5: string; hit_l10: string; hit_l10_pct: number; hit_season: string; hit_season_pct: number;
-  h2h: string; l5: number | null; l10: number | null; season_avg: number | null;
-  min_l5: number | null; min_s: number | null; min_cv: number;
   tier: Tier; risk: Risk; irregular: boolean; status: string; status_comment: string;
-  top_risk: string; risks: RiskItem[]; reasons: string[]; details: [string, string][];
-  tech_breakdown: TechBreakdown;
-  blowout_pct: number; foul_trouble_pct: number;
-  b2b: boolean; long_road_trip: boolean; altitude: boolean;
-  start_utc: string | null; pm_ref: PmRef | null; referees: RefCrew | null;
-  standings: TeamStanding | null; importance: GameImportance | null;
-  team_h2h: TeamH2H | null; venue_form: TeamVenueForm | null; opp_venue_form: TeamVenueForm | null;
-  form: TeamForm | null; opp_form: TeamForm | null; spread_team: number | null; total: number | null;
-  parlay_alt: ParlayAlt;
+  top_risk: string;
+  start_utc: string | null;
 }
 
 export interface SafeParlayLeg {
@@ -230,6 +226,8 @@ export interface PlayerPayload {
   venue_form?: TeamVenueForm | null; opp_venue_form?: TeamVenueForm | null;
   team_h2h?: TeamH2H | null; standings?: TeamStanding | null; opp_standings?: TeamStanding | null;
   importance?: GameImportance | null; referees?: RefCrew | null; pm_game?: PmGame | null;
+  sim_curves?: Record<string, [number, number][]>;
+  tech?: PlayerTech;
 }
 
 export interface TeamProfile {

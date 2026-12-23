@@ -1,6 +1,7 @@
 """API local (FastAPI). Sirve los datos del análisis y la interfaz compilada."""
 from __future__ import annotations
 
+import json
 import threading
 import traceback
 from datetime import datetime, timedelta
@@ -8,7 +9,7 @@ from datetime import datetime, timedelta
 import pandas as pd
 from fastapi import Body, FastAPI, HTTPException, Query
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import ingest, journal, storage, tracker
@@ -23,7 +24,7 @@ app = FastAPI(title="NBA Props Lab", version="1.0")
 app.add_middleware(GZipMiddleware, minimum_size=2000)
 storage.init_db()
 
-_state = {"version": 0, "cache": {}, "history_job": None, "lines_job": None}
+_state = {"version": 0, "cache": {}, "json_cache": {}, "history_job": None, "lines_job": None}
 _lock = threading.Lock()
 _calc_lock = threading.Lock()
 
@@ -51,6 +52,7 @@ def _bump():
     with _lock:
         _state["version"] += 1
         _state["cache"].clear()
+        _state["json_cache"].clear()
 
 
 def _stale(meta_key: str, hours: float) -> bool:
@@ -104,23 +106,25 @@ def _pending_games(D) -> bool:
     return any(h not in started for h in sched["home"])
 
 
-def _compute_day(D) -> dict:
-    """Arma la jornada (con caché) y guarda la foto de los picks del día."""
+def _compute_day_bytes(D) -> bytes:
+    """Arma la jornada (con caché en bytes JSON) y guarda la foto de los picks del día."""
     iso = D.isoformat()
     with _calc_lock:
         ck = (iso, _state["version"])
-        result = _state["cache"].get(ck)
-        if result is not None:
-            return result
+        raw = _state["json_cache"].get(ck)
+        if raw is not None:
+            return raw
         result = _clean(build_day(D))
+        raw = json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
         _state["cache"][ck] = result
+        _state["json_cache"][ck] = raw
         try:  # diario: guarda la foto de los picks antes de que empiecen los partidos
             journal.log_picks(iso, result["picks"])
             if D >= today_local():
                 tracker.snapshot(iso, result["picks"], result.get("parlay_picks"))
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-        return result
+        return raw
 
 
 # ------------------------------------------------------------------ piloto automático
@@ -189,7 +193,7 @@ def _autopilot_tick() -> dict:
         _lines_job(D)
         done.append("líneas")
     # 5) recalcula y guarda la foto de los picks (aunque no tengas la página abierta)
-    _compute_day(D)
+    _compute_day_bytes(D)
     return {"at": iso_now(), "done": done}
 
 
@@ -284,11 +288,11 @@ def day(date: str = Query(None)):
             pass
     _maybe_auto_lines(D)
     try:
-        result = _compute_day(D)
+        raw = _compute_day_bytes(D)
     except Exception as exc:  # noqa: BLE001
         traceback.print_exc()
         raise HTTPException(500, f"Error construyendo la jornada: {exc}") from exc
-    return JSONResponse(result)
+    return Response(content=raw, media_type="application/json")
 
 
 @app.get("/api/diag")
