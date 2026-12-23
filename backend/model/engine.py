@@ -1576,7 +1576,9 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
 
             # Registro compacto para "Líneas bajas (1.30+)" (detalles viven en players[pid] y pick padre)
             if over and parlay_alt is not None:
-                p_low_risks = list(risks)
+                _std_only = ("Racha reciente en contra", "Línea inflada", "Partidos muy",
+                             "Consenso limpio difiere", "Línea sospechosa", "Mal historial")
+                p_low_risks = [r for r in risks if not r["label"].startswith(_std_only)]
                 top_risk = p_low_risks[0]["label"] if p_low_risks else "Sin riesgos mayores"
                 low_tier = "ÉLITE" if parlay_alt["parlay_score"] >= 80 else ("SÓLIDO" if parlay_alt["parlay_score"] >= 68 else "JUSTO")
                 p_rows.append({

@@ -23,10 +23,12 @@ function selectDerechas(data: DayData, q: string, stat: string, game: string, in
   for (const p of rows) {
     const k = stat === "ALL" ? String(p.player_id) : `${p.player_id}-${p.market}`;
     const cur = best.get(k);
-    const score = (x: Pick) => (x.tier !== "JUSTO" ? 1000 : 0) + x.rank_score;
-    if (!cur || score(p) > score(cur)) best.set(k, p);
+    const tierBoost = (x: Pick) => (x.tier !== "JUSTO" ? 1 : 0);
+    if (!cur || tierBoost(p) > tierBoost(cur) || (tierBoost(p) === tierBoost(cur) && (p.p_model > cur.p_model || (p.p_model === cur.p_model && p.rank_score > cur.rank_score)))) {
+      best.set(k, p);
+    }
   }
-  return [...best.values()].sort((a, b) => b.rank_score - a.rank_score);
+  return [...best.values()].sort((a, b) => b.p_model - a.p_model || b.rank_score - a.rank_score);
 }
 
 function selectAllBoard(data: DayData, q: string, stat: string, game: string, includeEstimated: boolean) {
@@ -39,7 +41,7 @@ function selectAllBoard(data: DayData, q: string, stat: string, game: string, in
       (!onlyReal || p.line_source === "mercado") &&
       (stat === "ALL" || p.market === stat || (stat === "COMBO" && COMBOS.has(p.market))) &&
       (game === "ALL" || [p.team, p.opp].sort().join("-") === game))
-    .sort((a, b) => b.rank_score - a.rank_score);
+    .sort((a, b) => b.p_model - a.p_model || b.rank_score - a.rank_score);
 }
 
 function selectParlay(
@@ -64,9 +66,11 @@ function selectParlay(
   for (const p of rows) {
     const k = stat === "ALL" ? String(p.player_id) : `${p.player_id}-${p.market}`;
     const cur = best.get(k);
-    if (!cur || p.parlay_score > cur.parlay_score) best.set(k, p);
+    if (!cur || p.p_model > cur.p_model || (p.p_model === cur.p_model && p.parlay_score > cur.parlay_score)) {
+      best.set(k, p);
+    }
   }
-  return [...best.values()].sort((a, b) => b.parlay_score - a.parlay_score || b.prob_edge_pts - a.prob_edge_pts);
+  return [...best.values()].sort((a, b) => b.p_model - a.p_model || b.parlay_score - a.parlay_score);
 }
 
 function buildLiveSafeParlay(picks: ParlayPick[], targetLo = 2.0, targetHi = 3.0): SafeParlay | null {
