@@ -1,0 +1,14 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body { @apply bg-navy-950 text-slate-200 antialiased; font-feature-settings: "tnum"; }
+.card { @apply bg-navy-900 border border-navy-700 rounded-xl; }
+.chip { @apply inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold leading-none; }
+.btn { @apply rounded-lg px-3 py-1.5 text-sm font-medium border border-navy-700 bg-navy-850 hover:bg-navy-800 transition; }
+.btn-primary { @apply rounded-lg px-3 py-1.5 text-sm font-semibold bg-sky-600 hover:bg-sky-500 text-white transition; }
+.input { @apply rounded-lg bg-navy-850 border border-navy-700 px-2.5 py-1.5 text-sm text-slate-200 outline-none focus:border-sky-500; }
+.label { @apply text-[11px] uppercase tracking-wider text-slate-400 font-semibold; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: #1d2d4d; border-radius: 8px; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
