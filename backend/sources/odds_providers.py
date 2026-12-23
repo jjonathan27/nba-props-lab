@@ -100,6 +100,13 @@ def fetch_sgo(d: date, markets: list[str], games: list[tuple[str, str]] | None =
                              "player_norm": norm_name(name), "market": market,
                              "line": float(bo["overUnder"]), "side": side,
                              "dec": _american_to_dec(bo.get("odds")), "book": book})
+                for alt in (bo.get("altLines") or []):
+                    if alt.get("available") is False or alt.get("overUnder") in (None, ""):
+                        continue
+                    rows.append({"date": d.isoformat(), "home": home, "away": away, "player_name": name,
+                                 "player_norm": norm_name(name), "market": market,
+                                 "line": float(alt["overUnder"]), "side": side,
+                                 "dec": _american_to_dec(alt.get("odds")), "book": book})
     storage.set_meta("sgo_last_objects", len(events))
     return _pair(rows, "sgo")
 

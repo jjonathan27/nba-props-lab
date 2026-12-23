@@ -158,16 +158,14 @@ function MenuItem({ title, sub, onClick, disabled }: { title: string; sub?: stri
 
 function Help({ onClose }: { onClose: () => void }) {
   const items: [string, string][] = [
-    ["▲ Más de 24.5 puntos", "Gana si hace 25 o más. ▼ Menos de 24.5 gana si hace 24 o menos. Verde = “Más de”, morado = “Menos de”."],
-    ["El orden de la lista", "Arriba van los picks con más probabilidad de cobrar: probabilidad del modelo, consistencia del jugador, cómo le va de local o de visita y la forma de los dos equipos. Los jugadores irregulares bajan a “Otras opciones”."],
-    ["El porcentaje", "Probabilidad de que gane, mezclando nuestra estadística con lo que opinan las casas."],
-    ["Muy recomendable / Recomendable", "Probabilidad y puntaje altos con riesgo controlado. “Muy recomendable” además exige riesgo bajo y jugador consistente."],
-    ["Clic en un pick", "Abre su gráfica (últimos 5, últimos 10 o contra ese rival) y, en “Más de” de puntos, rebotes, asistencias o triples, una barra para mover la línea y ver al instante la nueva probabilidad."],
-    ["🛡 Pick de piso", "Cumple aunque tenga un mal día: aun su 20% de peores partidos supera la línea."],
-    ["Combinadas (puntos + rebotes…)", "Si un componente viene muy por encima de su rol (p. ej. rebotes de un anotador), la app lo marca: lo normal es que regrese a su nivel."],
-    ["🎯 Combinada del día", "Los 3 mejores picks de partidos distintos y la probabilidad real de que salgan todos."],
-    ["Resultados", "Los picks recomendados se guardan antes de cada partido con la línea de ese momento y se califican solos al terminar. Rojo solo significa “perdido”."],
-    ["Automático", "Mientras la app esté abierta (aunque no veas la página) cada 10 minutos actualiza historial, lesionados, líneas reales, picks y resultados."],
+    ["Simulador Monte Carlo (5,000 iteraciones)", "Simula ritmo, minutos (con riesgo de paliza y faltas), volumen de tiros y producción coherente para simples y combinadas (PRA, PR, PA, RA), exponiendo percentiles reales (P15, P20, P50, P80) y momio justo."],
+    ["Derechas (Alto Valor)", "Evalúa líneas estándar priorizando ventaja real (+EV vs. consenso sin vig y Prediction Markets como Polymarket/Kalshi), estabilidad de minutos y volumen de tiros."],
+    ["Líneas bajas para Parlays (1.30+)", "Busca escalones seguros desde momio decimal 1.30 hasta 1.75 (configurable), calificados por Puntaje de Seguridad: piso real P15/P20, cumplimiento L5/L10/Temporada, estabilidad y bajo riesgo."],
+    ["🛡 Combinada Segura Sugerida", "Arma 2 a 4 patas de partidos distintos con cuota combinada objetivo (~2.00–3.00), mostrando probabilidad conjunta real y el riesgo más alto de cada pata."],
+    ["Barra “Mueve la línea”", "Ajusta cualquier línea en pasos de .5 en tiempo real con la curva simulada, aciertos históricos (L5, L10, Temporada, Rival), momio justo decimal/americano y botones rápidos para Derecha y Parlay (1.30+)."],
+    ["Contexto NBA ampliado", "Incluye forma local en casa / visitante fuera, H2H de equipo, tabla de posiciones/importancia, terna arbitral oficial (faltas/TL), gira larga de visita, altitud (DEN/UTA) y rebotes ofensivos/defensivos permitidos."],
+    ["Resultados por modo", "El seguimiento antes de cada partido y la calificación automática ahora muestran métricas separadas para Derechas y Líneas bajas (1.30+)."],
+    ["Automático", "Mientras la app esté abierta (aunque no veas la página) actualiza historial, lesionados, árbitros, líneas reales, picks y resultados cada 10 minutos."],
   ];
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-4" onClick={onClose}>

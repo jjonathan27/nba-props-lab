@@ -17,6 +17,11 @@ export const decToAm = (d: number) => (d >= 2 ? Math.round((d - 1) * 100) : Math
 export const amToDec = (a: number) => (a > 0 ? 1 + a / 100 : 1 + 100 / Math.abs(a));
 export const fmtAm = (a: number) => (a > 0 ? `+${a}` : `${a}`);
 export const fmtOdds = (dec: number, mode: "am" | "dec") => (mode === "am" ? fmtAm(decToAm(dec)) : dec.toFixed(2));
+export const fairOddsFromProb = (p: number) => {
+  const c = clamp(p, 0.02, 0.98);
+  const dec = 1 / c;
+  return { dec, am: decToAm(dec), text: `${dec.toFixed(2)} (${fmtAm(decToAm(dec))})` };
+};
 
 // ------------------------------------------------------------------ distribuciones (espejo del backend)
 function erf(x: number) {
@@ -103,12 +108,36 @@ export const SLIDER: Record<string, { step: number; range: number }> = {
 };
 export const clamp = (x: number, a: number, b: number) => Math.max(a, Math.min(b, x));
 
-/** Probabilidad del pick en otra línea: la distribución del modelo, con el mismo ajuste
- *  (mercado + calibración) que tiene en la línea original. */
-export function probAt(p: { proj: number; sd: number; discrete: boolean; line: number; side: Side; p_model: number }, line: number) {
-  const idx = p.side === "OVER" ? 0 : 1;
+/** Probabilidad del pick en otra línea: usa la curva Monte Carlo si existe, con respaldo analítico. */
+export function probAt(
+  p: { proj: number; sd: number; discrete: boolean; line: number; side: Side; p_model: number; sim_curve?: { line: number; p_over: number; p_under: number }[] },
+  line: number,
+  sideOverride?: Side,
+) {
+  const s = sideOverride ?? p.side;
+  if (p.sim_curve && p.sim_curve.length) {
+    const exact = p.sim_curve.find((pt) => Math.abs(pt.line - line) < 1e-6);
+    if (exact) return clamp((s === "OVER" ? exact.p_over : exact.p_under) / 100, 0.02, 0.98);
+    // interpolación lineal entre los dos puntos más cercanos de la curva Monte Carlo
+    const sorted = [...p.sim_curve].sort((a, b) => a.line - b.line);
+    if (line <= sorted[0].line) return clamp((s === "OVER" ? sorted[0].p_over : sorted[0].p_under) / 100, 0.02, 0.98);
+    if (line >= sorted[sorted.length - 1].line) {
+      const last = sorted[sorted.length - 1];
+      return clamp((s === "OVER" ? last.p_over : last.p_under) / 100, 0.02, 0.98);
+    }
+    for (let i = 0; i < sorted.length - 1; i++) {
+      const a = sorted[i], b = sorted[i + 1];
+      if (line >= a.line && line <= b.line) {
+        const t = (line - a.line) / Math.max(1e-9, b.line - a.line);
+        const pa = s === "OVER" ? a.p_over : a.p_under;
+        const pb = s === "OVER" ? b.p_over : b.p_under;
+        return clamp((pa + t * (pb - pa)) / 100, 0.02, 0.98);
+      }
+    }
+  }
+  const idx = s === "OVER" ? 0 : 1;
   const base = probs(p.proj, p.sd, p.line, p.discrete);
-  const off = p.p_model / 100 - base[idx] / Math.max(1e-9, 1 - base[2]);
+  const off = s === p.side ? p.p_model / 100 - base[idx] / Math.max(1e-9, 1 - base[2]) : 0;
   const now = probs(p.proj, p.sd, line, p.discrete);
   return clamp(now[idx] / Math.max(1e-9, 1 - now[2]) + off, 0.02, 0.98);
 }

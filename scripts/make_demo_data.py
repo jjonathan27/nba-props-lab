@@ -125,22 +125,46 @@ def main(D: date | None = None):
                     "player_norm": norm_name(q["player_name"]), "status": "GTD",
                     "comment": "Illness", "source": "demo", "fetched_at": iso_now()})
     storage.replace_injuries(D.isoformat(), pd.DataFrame(inj))
-    # líneas "reales" de muestra para 3 partidos (el resto quedará con línea estimada)
+    # líneas "reales" de muestra para 3 partidos (estándar + alternas bajas 1.30–1.55)
     pg = pd.DataFrame(prow)
     lines = []
+    alt_lines = []
     for g in today[:3]:
         for team in (g["home"], g["away"]):
             for pl in roster[team][:6]:
                 hist = pg[pg.player_id == pl["player_id"]].tail(10)
                 for mk, col in (("PTS", "pts"), ("REB", "reb"), ("AST", "ast")):
-                    ln = np.floor(hist[col].mean()) + 0.5
+                    ln = float(np.floor(hist[col].mean()) + 0.5)
+                    low_ln = max(0.5, ln - (3.0 if mk == "PTS" else 1.0))
                     for book in ("draftkings", "fanduel"):
+                        ov = round(rng.uniform(1.8, 1.98), 3)
+                        un = round(rng.uniform(1.8, 1.98), 3)
                         lines.append({"date": D.isoformat(), "home": g["home"], "away": g["away"],
                                       "player_name": pl["player_name"], "player_norm": norm_name(pl["player_name"]),
-                                      "market": mk, "line": ln, "over_dec": round(rng.uniform(1.8, 1.98), 3),
-                                      "under_dec": round(rng.uniform(1.8, 1.98), 3), "book": book,
+                                      "market": mk, "line": ln, "over_dec": ov,
+                                      "under_dec": un, "book": book,
                                       "source": "demo", "fetched_at": iso_now()})
+                        alt_lines.append({"date": D.isoformat(), "home": g["home"], "away": g["away"],
+                                          "player_name": pl["player_name"], "player_norm": norm_name(pl["player_name"]),
+                                          "market": mk, "line": low_ln,
+                                          "over_dec": round(rng.uniform(1.32, 1.56), 3),
+                                          "under_dec": round(rng.uniform(2.35, 3.10), 3),
+                                          "book": book, "source": "demo", "fetched_at": iso_now()})
     storage.upsert_df("prop_lines", pd.DataFrame(lines))  # demo: sin la regla de partidos empezados
+    storage.upsert_df("prop_alt_lines", pd.DataFrame(alt_lines))
+    # ternas arbitrales de demostración (incluye una terna estricta en el juego 0)
+    import json
+    demo_crews = [
+        ["Scott Foster", "Tony Brothers", "Sean Wright"],
+        ["Mark Lindsay", "Kevin Cutler", "Matt Boland"],
+        ["Zach Zarba", "Bill Kennedy", "Pat Fraher"],
+    ]
+    ref_rows = []
+    for idx, g in enumerate(today[:3]):
+        ref_rows.append({"date": D.isoformat(), "home": g["home"], "away": g["away"],
+                         "officials": json.dumps(demo_crews[idx % len(demo_crews)]),
+                         "fetched_at": iso_now()})
+    storage.upsert_df("game_referees", pd.DataFrame(ref_rows))
     storage.set_meta("history_updated", iso_now())
     storage.set_meta(f"day_refreshed_{D.isoformat()}", {"at": iso_now(), "injury_source": "DEMO"})
     print(f"Base demo creada en {storage.DB_PATH}: {len(prow)} filas de jugador, {len(today)} partidos el {D}")

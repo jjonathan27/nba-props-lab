@@ -117,7 +117,7 @@ def _compute_day(D) -> dict:
         try:  # diario: guarda la foto de los picks antes de que empiecen los partidos
             journal.log_picks(iso, result["picks"])
             if D >= today_local():
-                tracker.snapshot(iso, result["picks"])
+                tracker.snapshot(iso, result["picks"], result.get("parlay_picks"))
         except Exception:  # noqa: BLE001
             traceback.print_exc()
         return result
@@ -450,18 +450,20 @@ def settings_keys(payload: dict = Body(...)):
 
 
 @app.get("/api/tracker")
-def tracker_day(date: str = Query(None)):
-    """Los 18 picks del día con su estado en vivo."""
-    return JSONResponse(_clean(tracker.day_status(parse_date(date).isoformat())))
+def tracker_day(date: str = Query(None), mode: str = Query("all")):
+    """Picks guardados del día (Derechas y/o Líneas bajas 1.30+) con su estado en vivo."""
+    m = None if mode == "all" else mode
+    return JSONResponse(_clean(tracker.day_status(parse_date(date).isoformat(), mode=m)))
 
 
 @app.get("/api/tracker/history")
-def tracker_history(days: int = Query(30)):
+def tracker_history(days: int = Query(30), mode: str = Query("all")):
     try:
         tracker.grade_past()
     except Exception:  # noqa: BLE001
         traceback.print_exc()
-    return JSONResponse(_clean(tracker.history(days)))
+    m = None if mode == "all" else mode
+    return JSONResponse(_clean(tracker.history(days, mode=m)))
 
 
 @app.get("/api/journal")

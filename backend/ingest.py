@@ -11,8 +11,8 @@ from . import storage
 from datetime import datetime, timedelta
 
 from .common import TZ, iso_now, norm_name, previous_season, season_for, today_local
-from .config import ESPN_PROPS_ENABLED, MARKETS, key
-from .sources import espn, espn_history, injury_pdf, nba
+from .config import ESPN_PROPS_ENABLED, MARKETS, PARAMS, key
+from .sources import espn, espn_history, injury_pdf, nba, referees
 from .sources import odds_providers as op
 
 
@@ -287,7 +287,7 @@ def _history_nba(current: str, prev: str, include_previous: bool, out: dict) -> 
 def refresh_day(d: date) -> dict:
     """Spread/Total y lesionados de la jornada (fuentes gratuitas, sin créditos)."""
     storage.init_db()
-    out = {"date": d.isoformat(), "game_lines": 0, "injuries": 0, "injury_source": None, "errors": []}
+    out = {"date": d.isoformat(), "game_lines": 0, "injuries": 0, "referees": 0, "injury_source": None, "errors": []}
     started = storage.started_teams(d.isoformat())  # partidos ya empezados: datos congelados
     try:
         gl = espn.fetch_game_lines(d)
@@ -324,6 +324,15 @@ def refresh_day(d: date) -> dict:
             old = storage.query("SELECT * FROM injuries WHERE date = ?", (d.isoformat(),))
             inj = pd.concat([inj[~inj["team"].isin(started)], old[old["team"].isin(started)]])
         out["injuries"] = storage.replace_injuries(d.isoformat(), inj)
+    if PARAMS.referees_enabled:
+        try:
+            refs = referees.fetch_referees(d)
+            if refs is not None and not refs.empty:
+                if started:
+                    refs = refs[~(refs["home"].isin(started) | refs["away"].isin(started))]
+                out["referees"] = storage.upsert_df("game_referees", refs)
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"árbitros NBA: {exc}")
     storage.set_meta(f"day_refreshed_{d.isoformat()}", {"at": iso_now(), "injury_source": out["injury_source"]})
     return out
 

@@ -273,12 +273,13 @@ def test_linea_inflada():
 
 
 def test_orden_por_probabilidad_de_cobrar(day):
-    """La lista sale ordenada por rank_score y los irregulares nunca son recomendados."""
+    """La lista sale ordenada por rank_score y expone forma y condición de local/visita."""
     picks = day["picks"]
     scores = [p["rank_score"] for p in picks]
     assert scores == sorted(scores, reverse=True)
-    assert all(p["tier"] == "JUSTO" for p in picks if p["irregular"])
-    assert all("venue_hit" in p and "form" in p for p in picks)
+    assert all("venue_hit" in p and "form" in p and "tech_breakdown" in p for p in picks)
+    assert all("sim_p15" in p and "sim_p20" in p and "sim_p50" in p and "sim_p80" in p for p in picks)
+    assert all("sim_curve" in p and len(p["sim_curve"]) >= 3 for p in picks)
 
 
 def test_seguimiento_solo_lineas_reales(day):
@@ -303,57 +304,178 @@ def test_lineas_automaticas_reintentan_si_no_habia(monkeypatch):
     assert ingest.lines_due(d)["sgo"] is False  # ya había props: espera 2 h
 
 
-# ---------------------------------------------------------------- riesgo de casinazo
-def _cr(**kw):
+def test_sin_casinazo_ni_veto_pra(day):
+    """Casinazo eliminado y sin vetos rígidos en config ni payload."""
     from backend.config import PARAMS
-    from backend.model.engine import casino_risk
-    base = dict(over=True, market="PTS", line=20.5, open_line=20.5, dec=1.90, real_price=True, season=20.0,
-                l5=20.0, l10=20.0, min_s=32.0, min_l5=32.0, vol_s=15.0, vol_l5=15.0, has_outs=False, p=PARAMS)
-    base.update(kw)
-    return [t["kind"] for t in casino_risk(**base)]
+    from backend.model import engine
+    assert not hasattr(engine, "casino_risk")
+    assert not hasattr(PARAMS, "no_recommend_markets")
+    assert not hasattr(PARAMS, "strict_markets")
+    assert not hasattr(PARAMS, "elite_markets")
+    assert not any(k.startswith("casino_") for k in PARAMS.__dataclass_fields__)
+    for p in day["picks"]:
+        assert "casino" not in p and "casino_detail" not in p
+        # Todos los picks exponen desglose técnico completo
+        tb = p["tech_breakdown"]
+        assert {"shooting_volume", "form", "h2h", "pace", "rebounds_allowed", "top_risks"} <= set(tb.keys())
+        ra = tb["rebounds_allowed"]
+        assert ra["oreb"] is not None and ra["dreb"] is not None
+        assert 1 <= ra["oreb_rank"] <= 30 and 1 <= ra["dreb_rank"] <= 30
 
 
-def test_casinazo_ajuste_de_libros():
-    assert _cr() == []                                    # sin movimiento ni momio castigado
-    assert _cr(dec=1.70) == ["libros"]                    # momio < 1.78
-    assert _cr(line=22.5, open_line=20.5) == ["libros"]   # la línea subió 2 en un "Más de"
-    assert _cr(market="REB", line=8.5, open_line=7.5, season=8, l5=8, l10=8) == ["libros"]
-    assert _cr(over=False, line=18.5, open_line=20.5) == ["libros"]  # "Menos de": la línea bajó
-    assert _cr(dec=1.70, real_price=False, open_line=None) == []     # sin momio real no hay etiqueta
+def test_simulador_montecarlo_reproducible_y_coherente():
+    """El simulador es reproducible por (fecha, player_id) y suma combinadas exactamente."""
+    import numpy as np
+    import pandas as pd
+    from backend.model import sim
+
+    cur = pd.DataFrame({
+        "min": [34.0, 32.0, 36.0, 33.0, 35.0, 31.0, 34.0, 33.0],
+        "fga": [18, 16, 20, 17, 19, 15, 18, 16],
+        "fg3a": [7, 6, 8, 5, 7, 6, 8, 6],
+        "fg3m": [3, 2, 4, 2, 3, 2, 3, 2],
+        "fta": [5, 4, 6, 5, 4, 3, 6, 5],
+        "pts": [25, 22, 29, 24, 26, 20, 27, 23],
+        "reb": [6, 5, 7, 8, 6, 5, 7, 6],
+        "ast": [7, 6, 8, 5, 7, 6, 9, 6],
+    })
+    kw = dict(
+        date_iso="2026-11-28", player_id=42, cur=cur, prev=None,
+        proj_by_stat={"pts": 24.5, "reb": 6.2, "ast": 6.8, "fg3m": 2.6},
+        min_s=33.5, min_l5=34.0, min_l10=33.5, min_sd=2.5,
+        spread_abs=12.0, pf_s=3.4, opp_fta_rank=5, ref_foul_factor=1.06, n_sims=5000,
+    )
+    r1 = sim.simulate_player(**kw)
+    r2 = sim.simulate_player(**kw)
+    assert r1["n_sims"] >= 5000
+    assert np.array_equal(r1["draws"]["PTS"], r2["draws"]["PTS"])
+    assert np.array_equal(r1["draws"]["PRA"], r1["draws"]["PTS"] + r1["draws"]["REB"] + r1["draws"]["AST"])
+    assert np.array_equal(r1["draws"]["PR"], r1["draws"]["PTS"] + r1["draws"]["REB"])
+    assert np.array_equal(r1["draws"]["PA"], r1["draws"]["PTS"] + r1["draws"]["AST"])
+    assert np.array_equal(r1["draws"]["RA"], r1["draws"]["REB"] + r1["draws"]["AST"])
+    s = sim.summarize_draws(r1["draws"]["PTS"])
+    assert s["p15"] <= s["p20"] <= s["p50"] <= s["p80"]
+    curve = sim.build_sim_curve(r1["draws"]["PTS"], 24.5, "PTS")
+    assert all(pt["line"] % 1 == 0.5 for pt in curve)
 
 
-def test_casinazo_racha_con_ajuste():
-    # racha (L5 25% arriba) + la casa subió la línea -> ambas etiquetas
-    assert _cr(l5=25.0, line=22.5, open_line=20.5) == ["libros", "racha"]
-    # racha + línea muy por encima de su temporada (sin movimiento intradía)
-    assert _cr(l5=25.0, line=23.5, open_line=23.5) == ["racha"]
-    # racha sin ajuste de libros: no es casinazo
-    assert _cr(l5=25.0) == []
-    # racha + salto de minutos sin bajas en su equipo
-    assert _cr(l5=25.0, min_l5=40.0) == ["racha"]
-    assert _cr(l5=25.0, min_l5=40.0, has_outs=True) == []
+def test_lineas_bajas_130_y_parlay_score(day):
+    """Líneas bajas desde 1.30 decimal, parlay_score y Combinada Segura Sugerida."""
+    import pandas as pd
+    from backend.model.engine import _sane_lines
+
+    rows = pd.DataFrame([
+        {"line": 14.5, "over_dec": 1.32, "under_dec": 3.10},
+        {"line": 19.5, "over_dec": 1.91, "under_dec": 1.91},
+    ])
+    ok = _sane_lines(rows, 19.5, 5.0, allow_alt=True)
+    assert 14.5 in list(ok["line"]) and 19.5 in list(ok["line"])
+
+    pps = day["parlay_picks"]
+    assert pps, "la demo debe producir líneas bajas para parlays"
+    for p in pps:
+        assert 1.30 <= p["odds_dec"] <= 1.75
+        assert 0 <= p["parlay_score"] <= 100
+        assert p["side"] == "OVER"
+        assert "top_risk" in p and "implied" in p and "prob_edge_pts" in p
+    assert any(p["is_real_alt"] for p in pps), "demo incluye alternas reales"
+    sp = day["safe_parlay"]
+    if sp:
+        assert 2 <= len(sp["legs"]) <= 4
+        games = {"-".join(sorted((lg["team"], lg["opp"]))) for lg in sp["legs"]}
+        assert len(games) == len(sp["legs"]), "patas de partidos distintos"
 
 
-def test_casinazo_no_oculta_picks(day):
-    """La etiqueta solo advierte: los picks siguen en la lista con su detalle."""
-    assert all("casino" in p and "casino_detail" in p for p in day["picks"])
+def test_nuevos_factores_nba_y_antifuga():
+    """Forma casa/visita, H2H de equipo, standings, gira larga y altitud respetan < D."""
+    import make_demo_data
+    make_demo_data.main(D)
+    from datetime import timedelta
+    from backend import storage
+    from backend.model import features
+
+    # Inyecta un partido del día D (no debe entrar en venue_form, team_h2h ni standings)
+    storage.execute(
+        "INSERT OR REPLACE INTO team_games (game_id, team, opp, game_date, season, home, min, pts, fga, fg3m, fta, oreb, dreb, reb, ast, tov, pf, source) "
+        "VALUES ('LEAK1', 'DEN', 'UTA', ?, ?, 1, 240, 200, 90, 20, 20, 10, 30, 40, 30, 10, 20, 't')",
+        (D.isoformat(), season_for(D)),
+    )
+    h = features.load_history(D)
+    vf = features.team_venue_form(h)
+    assert "DEN" in vf and vf["DEN"]["overall"] is not None
+    st = features.standings(h)
+    assert len(st) == 30 and all(1 <= v["conf_rank"] <= 15 for v in st.values())
+    assert st["DEN"]["wins"] + st["DEN"]["losses"] == st["DEN"]["gp"]
+    imp = features.game_importance(st["DEN"], st["UTA"])
+    assert imp["level"] in ("Alta", "Media", "Baja")
+    # Verifica altitud y gira larga (3 juegos seguidos de visita)
+    for k in (2, 1, 0):
+        gd = (D - timedelta(days=k)).isoformat()
+        storage.execute("DELETE FROM schedule WHERE game_date = ? AND (home = 'MIA' OR away = 'MIA')", (gd,))
+        storage.execute(
+            "INSERT OR REPLACE INTO schedule VALUES (?, ?, ?, 'DEN', 'MIA', 1, '', ?)",
+            (f"RT{k}", gd, season_for(D), f"{gd}T23:00:00Z"),
+        )
+    h2 = features.load_history(D)
+    fat = features.fatigue(h2, "MIA", game_home="DEN")
+    assert fat["altitude"] is True and fat["altitude_venue"] == "DEN"
+    assert fat["road_trip_len"] >= 3 and fat["long_road_trip"] is True
 
 
-def test_casinazo_flexible_solo_extremos_penalizan():
-    from backend.config import PARAMS
-    from backend.model.engine import casino_risk
-    base = dict(over=True, market="PTS", line=20.5, open_line=20.5, dec=1.90, real_price=True, season=20.0,
-                l5=20.0, l10=20.0, min_s=32.0, min_l5=32.0, vol_s=15.0, vol_l5=15.0, has_outs=False, p=PARAMS)
-    assert not casino_risk(**{**base, "dec": 1.72})[0]["severe"]      # ajuste normal: solo advierte
-    assert casino_risk(**{**base, "dec": 1.55})[0]["severe"]          # momio muy castigado: resta
-    assert casino_risk(**{**base, "line": 23.5, "open_line": 20.5})[0]["severe"]  # se movió 3 puntos
+def test_referees_y_prediction_markets():
+    """Parsers puros y métricas de árbitros y Prediction Markets (sin red)."""
+    from backend.sources import prediction_markets as pm
+    from backend.sources import referees
+
+    sample_html = """
+    <table>
+      <tr><td>LAL @ BOS</td><td>Scott Foster (#48)</td><td>Tony Brothers (#25)</td><td>Sean Wright (#4)</td></tr>
+    </table>
+    """
+    parsed = referees.parse_assignments_html(sample_html)
+    assert parsed and parsed[0]["away"] == "LAL" and parsed[0]["home"] == "BOS"
+    cm = referees.crew_metrics(parsed[0]["officials"])
+    assert cm["strict"] is True and cm["foul_factor"] > 1.0
+
+    poly_events = [{
+        "title": "Celtics vs Lakers",
+        "markets": [
+            {"question": "Celtics vs Lakers", "outcomes": '["Celtics","Lakers"]', "outcomePrices": '["0.62","0.38"]'},
+            {"question": "Jayson Tatum 25+ points", "outcomes": '["Yes","No"]', "outcomePrices": '["0.58","0.42"]'},
+        ],
+    }]
+    games, props = pm.parse_polymarket_events(poly_events)
+    assert ("BOS", "LAL") in games and games[("BOS", "LAL")]["team_probs"]["BOS"] == 0.62
+    assert ("jayson tatum", "PTS") in props and props[("jayson tatum", "PTS")]["line"] == 24.5
+
+
+def test_tracker_modos_separados(monkeypatch):
+    """El seguimiento guarda Derechas y Líneas bajas (1.30+) con métricas separadas."""
+    import make_demo_data
+    import pandas as pd
+    from backend import tracker
+    from backend.model.engine import build_day
+
+    make_demo_data.main(D)
+    dres = build_day(D)
+    picks = [dict(p, start_utc="2099-01-01T00:00:00Z", line_source="mercado") for p in dres["picks"]]
+    parlays = [dict(p, start_utc="2099-01-01T00:00:00Z", parent_line_source="mercado") for p in dres["parlay_picks"]]
+    tracker.snapshot(D.isoformat(), picks, parlays)
+    rows = tracker.storage.query("SELECT * FROM top_log WHERE date = ?", (D.isoformat(),))
+    assert "mode" in rows.columns and "parlay_score" in rows.columns
+    assert "derecha" in set(rows["mode"]) and "parlay_baja" in set(rows["mode"])
+    st_der = tracker.day_status(D.isoformat(), mode="derecha")
+    st_par = tracker.day_status(D.isoformat(), mode="parlay_baja")
+    assert st_der["rows"] and all(r["mode"] == "derecha" for r in st_der["rows"])
+    assert st_par["rows"] and all(r["mode"] == "parlay_baja" for r in st_par["rows"])
+    h = tracker.history(3650, mode="all")
+    assert "by_mode" in h and "derecha" in h["by_mode"] and "parlay_baja" in h["by_mode"]
 
 
 def test_reglas_por_resultados(day):
-    from backend.config import PARAMS
+    """Reglas suaves de sentido común: sin vetos rígidos, pero riesgo ALTO nunca recomendado."""
     picks = day["picks"]
-    assert not [p for p in picks if p["market"] in PARAMS.no_recommend_markets and p["tier"] != "JUSTO"]
-    assert not [p for p in picks if p["side"] == "OVER" and p["tier"] != "JUSTO" and p["p_model"] < 56 - 0.5]
-    for p in picks:
-        if p["tier"] == "ÉLITE":
-            assert p["floor_pick"] or p["market"] in PARAMS.elite_markets or p["side"] == "UNDER"
+    assert all(p["tier"] == "JUSTO" for p in picks if p["risk"] == "ALTO")
+    assert all(p["tier"] == "JUSTO" for p in picks if p["status"] in ("OUT", "DOUBTFUL"))
+    # Ningún mercado tiene prohibición artificial en config
+    assert any(p["market"] == "PRA" for p in picks)

@@ -78,6 +78,19 @@ CREATE TABLE IF NOT EXISTS top_log (
     PRIMARY KEY (date, pick_id)
 );
 
+CREATE TABLE IF NOT EXISTS prop_alt_lines (
+    date TEXT, home TEXT, away TEXT, player_name TEXT, player_norm TEXT,
+    market TEXT, line REAL, over_dec REAL, under_dec REAL, book TEXT,
+    source TEXT, fetched_at TEXT,
+    PRIMARY KEY (date, player_norm, market, line, book, source)
+);
+CREATE INDEX IF NOT EXISTS ix_alt_date ON prop_alt_lines(date);
+
+CREATE TABLE IF NOT EXISTS game_referees (
+    date TEXT, home TEXT, away TEXT, officials TEXT, fetched_at TEXT,
+    PRIMARY KEY (date, home, away)
+);
+
 CREATE TABLE IF NOT EXISTS players (player_id INTEGER PRIMARY KEY, position TEXT);
 
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -97,8 +110,14 @@ def connect():
 def init_db() -> None:
     with connect() as con:
         con.executescript(SCHEMA)
-        for table, col in (("top_log", "inflated INTEGER"), ("top_log", "floor_pick INTEGER"), ("top_log", "score REAL")):
-            try:  # migración de bases viejas
+        for table, col in (
+            ("top_log", "inflated INTEGER"),
+            ("top_log", "floor_pick INTEGER"),
+            ("top_log", "score REAL"),
+            ("top_log", "mode TEXT DEFAULT 'derecha'"),
+            ("top_log", "parlay_score REAL"),
+        ):
+            try:  # migración segura de bases viejas (sin borrar datos)
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col}")
             except Exception:  # noqa: BLE001
                 pass
@@ -208,7 +227,19 @@ def save_prop_lines(df: pd.DataFrame) -> int:
         df = pd.concat(keep) if keep else df.iloc[0:0]
         if df.empty:
             return 0
-    n = upsert_df("prop_lines", df)
+    # Conserva todas las líneas (incluyendo alternas) en prop_alt_lines
+    alt_cols = ["date", "home", "away", "player_name", "player_norm", "market", "line",
+                "over_dec", "under_dec", "book", "source", "fetched_at"]
+    alt_df = df[[c for c in alt_cols if c in df.columns]]
+    upsert_df("prop_alt_lines", alt_df)
+    # En prop_lines (una por jugador/mercado/casa/fuente) se guarda la línea más cercana al par (~1.91)
+    main_df = df.copy()
+    if len(main_df) > 1:
+        main_df["_bal"] = (main_df["over_dec"].fillna(1.91) - 1.91).abs()
+        main_df = (main_df.sort_values("_bal")
+                   .drop_duplicates(["date", "player_norm", "market", "book", "source"], keep="first")
+                   .drop(columns=["_bal"]))
+    n = upsert_df("prop_lines", main_df)
     hist = df[["date", "player_norm", "market", "line", "over_dec", "under_dec",
                "book", "source", "fetched_at"]]
     with connect() as con:

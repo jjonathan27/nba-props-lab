@@ -139,21 +139,20 @@ class ModelParams:
     # combinadas: un componente muy por encima de su rol suele regresar
     combo_role_ratio: float = 1.25
     combo_role_share: float = 0.25
-    # riesgo de casinazo (etiqueta, nunca oculta el pick)
-    # reglas por resultados reales (dic-2026: PRA 2-7, asistencias 47%, "Más de" 54%)
-    no_recommend_markets: tuple = ("PRA",)          # nunca recomendados (siguen en Otras opciones)
-    strict_markets: tuple = ("AST", "RA")           # solo si pick de piso o 80% L10 + 65% temporada
-    over_min_prob: float = 0.56                     # un "Más de" recomendado necesita 56%
-    elite_markets: tuple = ("3PM", "REB")           # "Muy recomendable": piso, triples/rebotes o "Menos de" sólido
-    casino_min_odds: float = 1.78          # momio real menor (≈ -128) = la casa ya ajustó
-    casino_move_big: float = 1.5           # movimiento de línea en puntos / combinadas
-    casino_move_small: float = 1.0         # movimiento en rebotes, asistencias y triples
-    casino_streak_ratio: float = 1.20      # L5 o L10 ≥ 20% sobre la temporada = racha caliente
-    casino_volume_jump: float = 1.20       # minutos o tiros recientes ≥ 20% sobre su promedio
-    casino_line_vs_base: float = 1.10      # línea ≥ 10% sobre su promedio de temporada
-    casino_penalty: float = 3.0            # puntos que resta, SOLO en casos extremos
-    casino_extreme_odds: float = 1.60      # extremo: momio < 1.60 (≈ -167)
-    casino_extreme_ratio: float = 1.35     # extremo: racha ≥ 35% sobre su temporada + ajuste
+    # reglas de sentido común (sin vetos rígidos por mercado)
+    over_min_prob: float = 0.54                     # alineado con solid_prob
+    # simulador Monte Carlo
+    sim_n: int = 5000
+    # líneas bajas para parlays (desde 1.30 decimal)
+    parlay_min_odds: float = 1.30
+    parlay_max_odds: float = 1.75
+    parlay_min_score: float = 65.0
+    parlay_min_prob: float = 0.70
+    parlay_target_combo_lo: float = 2.00
+    parlay_target_combo_hi: float = 3.00
+    # fuentes públicas opcionales (fallo silencioso)
+    pm_enabled: bool = True
+    referees_enabled: bool = True
     max_believable_ev: float = 25.0    # un valor mayor casi siempre es un error de línea
     max_overprice: float = 4.0         # con momio real: si el valor es peor que -4%, no se recomienda
     top_n: int = 18                    # picks del seguimiento diario

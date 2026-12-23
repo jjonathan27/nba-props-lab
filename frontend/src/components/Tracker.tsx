@@ -1,17 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import type { TrackMode } from "../types";
 import { api } from "../lib";
 
 export interface TrackRow {
   pick_id: string; rank: number; player: string; team: string; opp: string; side: "OVER" | "UNDER"; line: number;
   market: string; market_label: string; tier: string; p_model: number; odds_dec: number;
+  mode?: TrackMode; parlay_score?: number | null;
   result: string | null; live_result?: string; actual: number | null; state: string; detail: string;
 }
-export interface TrackDay { date: string; rows: TrackRow[]; counts: Record<string, number> }
+export interface TrackDay {
+  date: string;
+  mode?: string;
+  rows: TrackRow[];
+  counts: Record<string, number>;
+  counts_by_mode?: Record<TrackMode, Record<string, number>>;
+}
 
-/** Seguimiento de los picks recomendados de una fecha (se refresca cada minuto mientras haya juego). */
-export function useTracker(date: string, refreshKey: unknown) {
+/** Seguimiento de los picks recomendados (Derechas y Líneas bajas 1.30+). */
+export function useTracker(date: string, refreshKey: unknown, mode: "all" | TrackMode = "all") {
   const [day, setDay] = useState<TrackDay | null>(null);
-  const load = useCallback(() => api<TrackDay>(`/api/tracker?date=${date}`).then(setDay).catch(() => {}), [date]);
+  const load = useCallback(
+    () => api<TrackDay>(`/api/tracker?date=${date}&mode=${mode}`).then(setDay).catch(() => {}),
+    [date, mode],
+  );
   useEffect(() => { load(); }, [load, refreshKey]);
   useEffect(() => {
     if (!day || !(day.counts.en_juego || day.counts.pendientes)) return;

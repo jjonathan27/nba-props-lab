@@ -1,33 +1,156 @@
 import { useMemo, useState } from "react";
-import type { DayData, Pick } from "../types";
+import type { DayData, ParlayPick, Pick, SafeParlay } from "../types";
 import { arrow, COMBOS, decToAm, fmtAm, fmtOdds, SIDE_TXT, sideText, todayMx } from "../lib";
-import PickRow, { TeamTag } from "./PickRow";
+import PickRow, { ParlayPickRow, TeamTag } from "./PickRow";
 import { Score, type TrackRow, useTracker } from "./Tracker";
+
+type ViewMode = "derechas" | "parlay" | "all";
 
 const STATS: [string, string][] = [
   ["ALL", "Todas"], ["PTS", "Puntos"], ["REB", "Rebotes"], ["AST", "Asistencias"], ["3PM", "Triples"], ["COMBO", "Combinadas"],
 ];
 
-/** Un pick por jugador (o por jugador y estadística si filtras una), ordenados por probabilidad de cobrar. */
-function select(data: DayData, q: string, stat: string, game: string, estimated: boolean, casino: string) {
+function selectDerechas(data: DayData, q: string, stat: string, game: string, includeEstimated: boolean) {
   const qq = q.trim().toLowerCase();
-  const onlyReal = data.summary.lines_real > 0 && !estimated;
+  const onlyReal = data.summary.lines_real > 0 && !includeEstimated;
   const rows = data.picks.filter((p) =>
     p.status !== "OUT" && (qq ? true : p.risk !== "ALTO") &&
     (!qq || p.player.toLowerCase().includes(qq) || p.team.toLowerCase().includes(qq) || p.opp.toLowerCase().includes(qq)) &&
     (!onlyReal || p.line_source === "mercado") &&
     (stat === "ALL" || p.market === stat || (stat === "COMBO" && COMBOS.has(p.market))) &&
-    (game === "ALL" || [p.team, p.opp].sort().join("-") === game) &&
-    (casino === "ALL" || (casino === "ONLY" ? p.casino?.length > 0 : !p.casino?.length)));
+    (game === "ALL" || [p.team, p.opp].sort().join("-") === game));
   const best = new Map<string, Pick>();
   for (const p of rows) {
     const k = stat === "ALL" ? String(p.player_id) : `${p.player_id}-${p.market}`;
     const cur = best.get(k);
-    // igual que el seguimiento: primero lo recomendado, luego el de mayor probabilidad de cobrar
     const score = (x: Pick) => (x.tier !== "JUSTO" ? 1000 : 0) + x.rank_score;
     if (!cur || score(p) > score(cur)) best.set(k, p);
   }
   return [...best.values()].sort((a, b) => b.rank_score - a.rank_score);
+}
+
+function selectAllBoard(data: DayData, q: string, stat: string, game: string, includeEstimated: boolean) {
+  const qq = q.trim().toLowerCase();
+  const onlyReal = data.summary.lines_real > 0 && !includeEstimated;
+  return data.picks
+    .filter((p) =>
+      p.status !== "OUT" &&
+      (!qq || p.player.toLowerCase().includes(qq) || p.team.toLowerCase().includes(qq) || p.opp.toLowerCase().includes(qq)) &&
+      (!onlyReal || p.line_source === "mercado") &&
+      (stat === "ALL" || p.market === stat || (stat === "COMBO" && COMBOS.has(p.market))) &&
+      (game === "ALL" || [p.team, p.opp].sort().join("-") === game))
+    .sort((a, b) => b.rank_score - a.rank_score);
+}
+
+function selectParlay(
+  data: DayData,
+  q: string,
+  stat: string,
+  game: string,
+  includeEstimated: boolean,
+  minOdds: number,
+  maxOdds: number,
+) {
+  const qq = q.trim().toLowerCase();
+  const onlyReal = data.summary.lines_real > 0 && !includeEstimated;
+  const rows = (data.parlay_picks ?? []).filter((p) =>
+    p.status !== "OUT" && (qq ? true : p.risk !== "ALTO") &&
+    p.odds_dec >= minOdds && p.odds_dec <= maxOdds &&
+    (!qq || p.player.toLowerCase().includes(qq) || p.team.toLowerCase().includes(qq) || p.opp.toLowerCase().includes(qq)) &&
+    (!onlyReal || p.is_real_alt || p.parent_line_source === "mercado") &&
+    (stat === "ALL" || p.market === stat || (stat === "COMBO" && COMBOS.has(p.market))) &&
+    (game === "ALL" || [p.team, p.opp].sort().join("-") === game));
+  const best = new Map<string, ParlayPick>();
+  for (const p of rows) {
+    const k = stat === "ALL" ? String(p.player_id) : `${p.player_id}-${p.market}`;
+    const cur = best.get(k);
+    if (!cur || p.parlay_score > cur.parlay_score) best.set(k, p);
+  }
+  return [...best.values()].sort((a, b) => b.parlay_score - a.parlay_score || b.prob_edge_pts - a.prob_edge_pts);
+}
+
+function buildLiveSafeParlay(picks: ParlayPick[], targetLo = 2.0, targetHi = 3.0): SafeParlay | null {
+  const eligible = picks.filter((x) => x.status === "ACTIVO" && x.risk !== "ALTO" && !x.irregular && x.parlay_score >= 60 && x.p_model >= 68);
+  if (eligible.length < 2) return null;
+  const legs: ParlayPick[] = [];
+  const used = new Set<string>();
+  let comb = 1;
+  for (const c of eligible) {
+    const gk = [c.team, c.opp].sort().join("-");
+    if (used.has(gk)) continue;
+    const next = comb * c.odds_dec;
+    if (legs.length >= 2 && next > targetHi + 0.15) continue;
+    legs.push(c); used.add(gk); comb = next;
+    if (legs.length >= 2 && comb >= targetLo && (legs.length >= 3 || comb >= 2.35)) break;
+    if (legs.length >= 4) break;
+  }
+  if (legs.length < 2) return null;
+  const joint = legs.reduce((a, x) => a * (x.p_model / 100), 1);
+  const imp = legs.reduce((a, x) => a * (1 / x.odds_dec), 1);
+  return {
+    legs: legs.map((lg) => ({
+      id: lg.id, player_id: lg.player_id, player: lg.player, team: lg.team, opp: lg.opp, home: lg.home,
+      market: lg.market, market_label: lg.market_label, line: lg.line, std_line: lg.std_line,
+      odds_dec: lg.odds_dec, odds_am: lg.odds_am, p_model: lg.p_model, implied: lg.implied,
+      parlay_score: lg.parlay_score, is_real_alt: lg.is_real_alt, top_risk: lg.top_risk, parent_id: lg.parent_id,
+    })),
+    combined_dec: Number(comb.toFixed(3)),
+    combined_am: decToAm(comb),
+    joint_prob: Number((100 * joint).toFixed(1)),
+    implied_joint_prob: Number((100 * imp).toFixed(1)),
+    ev_pct: Number((100 * (joint * comb - 1)).toFixed(1)),
+  };
+}
+
+function SafeParlayCard({
+  parlay, oddsMode, onOpenById,
+}: {
+  parlay: SafeParlay | null; oddsMode: "am" | "dec"; onOpenById: (parentId: string) => void;
+}) {
+  if (!parlay || parlay.legs.length < 2) return null;
+  return (
+    <div className="card border-emerald-500/35 bg-gradient-to-br from-navy-900 to-emerald-950/20 p-4">
+      <div className="mb-2 flex flex-wrap items-baseline gap-2">
+        <div className="font-bold text-white">🛡 Combinada Segura Sugerida</div>
+        <div className="text-xs text-slate-400">
+          {parlay.legs.length} patas de partidos distintos · cuota objetivo 2.00–3.00
+        </div>
+        <div className="ml-auto font-mono text-sm font-extrabold text-emerald-300">
+          {oddsMode === "am" ? fmtAm(parlay.combined_am) : `${parlay.combined_dec.toFixed(2)}x`}
+        </div>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        {parlay.legs.map((lg) => (
+          <button key={lg.id} onClick={() => onOpenById(lg.parent_id)}
+            className="flex flex-wrap items-center gap-2 rounded-lg bg-navy-850/70 px-3 py-2 text-left text-sm transition hover:bg-navy-800">
+            <TeamTag t={lg.team} />
+            <span className="font-semibold text-white">{lg.player}</span>
+            <span className="font-semibold text-emerald-300">▲ Más de {lg.line} {lg.market_label.toLowerCase()}</span>
+            <span className="rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
+              Seg {lg.parlay_score.toFixed(0)}
+            </span>
+            <span className="ml-auto font-mono text-xs text-slate-300">
+              {lg.p_model.toFixed(0)}% vs {lg.implied.toFixed(0)}% · <b>{fmtOdds(lg.odds_dec, oddsMode)}</b>
+            </span>
+            {lg.top_risk && (
+              <div className="w-full text-[11px] text-amber-200/80">
+                ! Riesgo más alto: {lg.top_risk}
+              </div>
+            )}
+          </button>
+        ))}
+      </div>
+      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-navy-850 px-3 py-2 text-xs">
+        <span className="text-slate-300">
+          Probabilidad conjunta real: <b className="text-white">{parlay.joint_prob.toFixed(1)}%</b>{" "}
+          <span className="text-slate-500">(implícita {parlay.implied_joint_prob.toFixed(1)}%)</span>
+        </span>
+        <span className={`font-bold ${parlay.ev_pct >= 0 ? "text-emerald-300" : "text-amber-300"}`}>
+          EV estimado {parlay.ev_pct >= 0 ? "+" : ""}{parlay.ev_pct.toFixed(1)}% · cuota {parlay.combined_dec.toFixed(2)} ({fmtAm(parlay.combined_am)})
+        </span>
+      </div>
+    </div>
+  );
 }
 
 function Combo({ picks, oddsMode, onOpen }: { picks: Pick[]; oddsMode: "am" | "dec"; onOpen: (p: Pick) => void }) {
@@ -46,7 +169,7 @@ function Combo({ picks, oddsMode, onOpen }: { picks: Pick[]; oddsMode: "am" | "d
   return (
     <div className="card p-4">
       <div className="mb-2 flex items-baseline gap-2">
-        <div className="font-bold text-white">🎯 Combinada del día</div>
+        <div className="font-bold text-white">🎯 Combinada de Derechas</div>
         <div className="text-xs text-slate-400">los {legs.length} mejores de partidos distintos</div>
       </div>
       <div className="flex flex-col gap-1">
@@ -60,10 +183,9 @@ function Combo({ picks, oddsMode, onOpen }: { picks: Pick[]; oddsMode: "am" | "d
         ))}
       </div>
       <div className="mt-2 flex items-center justify-between rounded-lg bg-navy-850 px-3 py-2 text-sm">
-        <span className="text-slate-300">Probabilidad de que salgan todos</span>
+        <span className="text-slate-300">Probabilidad conjunta</span>
         <span className="font-bold text-white">{(100 * prob).toFixed(0)}% <span className="font-normal text-slate-400">· paga ≈ {oddsMode === "am" ? fmtAm(decToAm(dec)) : `${dec.toFixed(2)}x`}</span></span>
       </div>
-      <div className="mt-1 text-[11px] text-slate-500">Cada pick que agregas baja mucho la probabilidad: 10 picks de 60% salen juntos menos de 1 vez en 100.</div>
     </div>
   );
 }
@@ -72,20 +194,43 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
   data: DayData; date: string; oddsMode: "am" | "dec"; onOpen: (p: Pick, track?: TrackRow) => void;
   status: { lines_job?: any } | null; onSearchReal: () => void; onOpenLines: () => void; onTomorrow: () => void;
 }) {
+  const [viewMode, setViewMode] = useState<ViewMode>("derechas");
   const [q, setQ] = useState("");
   const [stat, setStat] = useState("ALL");
   const [game, setGame] = useState("ALL");
-  const [estimated, setEstimated] = useState(false);
-  const [more, setMore] = useState(false);
-  const [casino, setCasino] = useState("ALL"); // filtro opcional: por defecto se ven todos
-  const { day, byId } = useTracker(date, data.generated_at);
+  const [includeEstimated, setIncludeEstimated] = useState(false);
+  const [more, setMore] = useState(true);
+  const [minOdds, setMinOdds] = useState(data.parlay_config?.min_odds ?? 1.30);
+  const [maxOdds, setMaxOdds] = useState(data.parlay_config?.max_odds ?? 1.75);
+
+  const { day, byId } = useTracker(date, data.generated_at, "all");
   const isToday = date === todayMx();
-  const { day: yday } = useTracker(todayMx(-1), isToday ? data.generated_at : "off");
-  const list = useMemo(() => select(data, q, stat, game, estimated, casino), [data, q, stat, game, estimated, casino]);
-  const top = list.filter((p) => p.tier !== "JUSTO");
-  const rest = list.filter((p) => p.tier === "JUSTO");
+  const { day: yday } = useTracker(todayMx(-1), isToday ? data.generated_at : "off", "all");
+
+  const derechasList = useMemo(() => selectDerechas(data, q, stat, game, includeEstimated), [data, q, stat, game, includeEstimated]);
+  const allBoardList = useMemo(() => selectAllBoard(data, q, stat, game, includeEstimated), [data, q, stat, game, includeEstimated]);
+  const parlayList = useMemo(
+    () => selectParlay(data, q, stat, game, includeEstimated, minOdds, maxOdds),
+    [data, q, stat, game, includeEstimated, minOdds, maxOdds],
+  );
+  const safeParlay = useMemo(() => {
+    const isDefault = q === "" && stat === "ALL" && game === "ALL" && Math.abs(minOdds - 1.30) < 0.01 && Math.abs(maxOdds - 1.75) < 0.01 && !includeEstimated;
+    if (isDefault && data.safe_parlay) return data.safe_parlay;
+    return buildLiveSafeParlay(parlayList);
+  }, [data.safe_parlay, parlayList, q, stat, game, minOdds, maxOdds, includeEstimated]);
+
+  const top = derechasList.filter((p) => p.tier !== "JUSTO");
+  const rest = derechasList.filter((p) => p.tier === "JUSTO");
   const noReal = data.summary.lines_real === 0;
   const open = (p: Pick) => onOpen(p, byId.get(p.id));
+  const openByParent = (parentId: string) => {
+    const found = data.picks.find((x) => x.id === parentId);
+    if (found) open(found);
+  };
+  const openParlay = (pp: ParlayPick) => {
+    const found = data.picks.find((x) => x.id === pp.parent_id);
+    if (found) onOpen(found, byId.get(pp.id) ?? byId.get(`${pp.parent_id}-baja`));
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -93,7 +238,11 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
       <div className="grid gap-3 md:grid-cols-2">
         <div className="card flex flex-wrap items-center gap-2 px-4 py-3">
           <div className="font-bold text-white">{isToday ? "Hoy" : date}</div>
-          <div className="text-xs text-slate-400">{!day ? "cargando…" : day.rows.length ? `${day.rows.length} picks recomendados guardados antes de cada partido` : "aún sin picks guardados"}</div>
+          <div className="text-xs text-slate-400">
+            {!day ? "cargando…" : day.rows.length
+              ? `${day.rows.length} picks guardados · ${data.summary.sim_n ?? 5000} sims Monte Carlo`
+              : `${data.summary.picks} picks analizados · ${data.summary.sim_n ?? 5000} sims`}
+          </div>
           {day?.rows.length ? <div className="ml-auto"><Score c={day.counts} compact /></div> : null}
         </div>
         {isToday && yday?.rows.length ? (
@@ -105,46 +254,78 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
         ) : null}
       </div>
 
-      {noReal && !estimated && data.summary.games_pending === 0 ? (
+      {/* badges de fuentes opcionales (PMs y árbitros) */}
+      {(!!data.summary.pm_sources?.length || (data.summary.referees_count ?? 0) > 0) && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+          {data.summary.pm_sources && data.summary.pm_sources.length > 0 && (
+            <span className="rounded-full bg-indigo-500/15 px-2.5 py-0.5 text-indigo-200 ring-1 ring-indigo-400/30">
+              Termómetro PM activo: {data.summary.pm_sources.join(" + ")}
+            </span>
+          )}
+          {(data.summary.referees_count ?? 0) > 0 && (
+            <span className="rounded-full bg-navy-800 px-2.5 py-0.5 text-slate-300 ring-1 ring-navy-700">
+              Árbitros oficiales cargados ({data.summary.referees_count} partidos)
+            </span>
+          )}
+        </div>
+      )}
+
+      {noReal && !includeEstimated && data.summary.games_pending === 0 ? (
         <div className="card flex flex-col gap-3 p-5">
           <div className="text-lg font-bold text-amber-200">Los partidos de esta fecha ya empezaron</div>
           <div className="text-sm text-slate-300">
             La app no guarda líneas en vivo (darían picks falsos), así que solo registra las líneas que encuentra <b>antes</b> de cada partido.
-            Esta vez se abrió cuando los partidos ya habían empezado. Para los picks de mañana, deja la app abierta desde la mañana: busca las líneas y guarda los picks sola.
           </div>
           <div className="flex flex-wrap gap-2">
             <button className="btn-primary" onClick={onTomorrow}>Ver la fecha de mañana</button>
-            <button className="btn" onClick={() => setEstimated(true)}>Ver análisis con líneas estimadas</button>
+            <button className="btn" onClick={() => setIncludeEstimated(true)}>Ver análisis con líneas estimadas</button>
           </div>
         </div>
-      ) : noReal && !estimated ? (
+      ) : noReal && !includeEstimated ? (
         <div className="card flex flex-col gap-3 p-5">
           <div className="text-lg font-bold text-amber-200">{status?.lines_job?.running ? "Buscando líneas reales…" : "Todavía no hay líneas reales de hoy"}</div>
           <div className="text-sm text-slate-300">
-            No tienes que hacer nada: la app las busca sola (cada hora en ESPN y cada 2 horas en SportsGameOdds; si aún no hay, reintenta a los 45 minutos).
-            Las casas suelen publicarlas por la mañana el mismo día del partido.
+            La app busca líneas sola (ESPN cada hora y SportsGameOdds cada 2 h). Mientras tanto puedes revisar los picks con líneas estimadas.
           </div>
           <div className="flex flex-wrap gap-2">
             <button className="btn-primary" disabled={status?.lines_job?.running} onClick={onSearchReal}>Buscar ahora</button>
             <button className="btn" onClick={onOpenLines}>Agregar llave / capturar mi casa</button>
-            <button className="btn" onClick={() => setEstimated(true)}>Ver con líneas estimadas</button>
+            <button className="btn" onClick={() => setIncludeEstimated(true)}>Ver con líneas estimadas</button>
           </div>
         </div>
       ) : (
         <>
           {noReal && (
             <div className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
-              Líneas estimadas por el modelo (no son de una casa). <button className="underline" onClick={() => setEstimated(false)}>Ocultar</button>
+              Líneas estimadas por el modelo (no son de una casa). <button className="underline" onClick={() => setIncludeEstimated(false)}>Ocultar</button>
             </div>
           )}
           {!data.summary.injury_source && data.summary.games_pending > 0 && (
             <div className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-xs text-amber-200">
-              No se pudo descargar el reporte de lesionados de hoy: ningún pick sale como “Muy recomendable” y conviene revisar las bajas en tu casa antes de apostar. La app lo reintenta cada 30 minutos.
+              Sin reporte de lesionados de hoy todavía: revisa las bajas antes de apostar. La app lo reintenta cada 30 minutos.
             </div>
           )}
-          <Combo picks={top} oddsMode={oddsMode} onOpen={open} />
 
-          {/* filtros mínimos */}
+          {/* DOS FILTROS PRINCIPALES + TODO EL TABLERO */}
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-navy-700 bg-navy-900 p-1.5">
+            {([
+              ["derechas", "Derechas", `Alto valor · ${derechasList.length}`],
+              ["parlay", "Líneas bajas (1.30+)", `Parlays · ${parlayList.length}`],
+              ["all", "Todo el tablero", `${allBoardList.length} props`],
+            ] as [ViewMode, string, string][]).map(([k, title, sub]) => (
+              <button key={k} onClick={() => setViewMode(k)}
+                className={`flex flex-1 min-w-[160px] flex-col rounded-lg px-4 py-2 text-left transition ${
+                  viewMode === k
+                    ? (k === "parlay" ? "bg-emerald-500/20 text-emerald-100 ring-1 ring-emerald-400/50" : "bg-sky-500/20 text-sky-100 ring-1 ring-sky-400/50")
+                    : "text-slate-300 hover:bg-navy-850"
+                }`}>
+                <span className="text-sm font-extrabold">{title}</span>
+                <span className="text-[11px] opacity-75">{sub}</span>
+              </button>
+            ))}
+          </div>
+
+          {/* filtros secundarios */}
           <div className="flex flex-wrap items-center gap-2">
             <input className="input w-56" placeholder="🔍 Jugador o equipo" value={q} onChange={(e) => setQ(e.target.value)} />
             <div className="flex flex-wrap gap-1">
@@ -157,34 +338,90 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
               <option value="ALL">Todos los partidos</option>
               {data.games.map((g) => <option key={g.game_id} value={[g.home, g.away].sort().join("-")}>{g.away} @ {g.home}</option>)}
             </select>
-            <select className="input text-xs" value={casino} onChange={(e) => setCasino(e.target.value)} title="Filtro opcional">
-              <option value="ALL">Casinazo: mostrar todos</option>
-              <option value="ONLY">Solo con riesgo de casinazo</option>
-              <option value="NONE">Sin riesgo de casinazo</option>
-            </select>
-          </div>
-
-          <div className="flex items-baseline gap-2">
-            <h2 className="text-lg font-bold text-white">Picks recomendados</h2>
-            <span className="text-xs text-slate-400">{top.length} · ordenados de mayor a menor probabilidad de cobrar</span>
-          </div>
-          {top.length ? (
-            <div className="grid gap-2 xl:grid-cols-2">
-              {top.map((p, i) => <PickRow key={p.id} p={p} n={i + 1} oddsMode={oddsMode} track={byId.get(p.id)} onOpen={open} />)}
-            </div>
-          ) : <div className="card p-6 text-center text-sm text-slate-400">Ningún pick recomendado {q || stat !== "ALL" || game !== "ALL" ? "con estos filtros" : "por ahora"}.</div>}
-
-          {rest.length > 0 && (
-            <section className="flex flex-col gap-2">
-              <button className="self-start text-sm font-semibold text-slate-300 hover:text-white" onClick={() => setMore(!more)}>
-                {more ? "▾" : "▸"} Otras opciones ({rest.length}) <span className="font-normal text-slate-500">· menor seguridad o jugadores irregulares</span>
+            {data.summary.lines_estimated > 0 && data.summary.lines_real > 0 && (
+              <button onClick={() => setIncludeEstimated(!includeEstimated)}
+                className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition ${includeEstimated ? "border-amber-400/50 bg-amber-400/15 text-amber-200" : "border-navy-700 text-slate-400 hover:text-slate-200"}`}>
+                {includeEstimated ? "✓ Incluyendo estimadas" : `+ Ver estimadas (${data.summary.lines_estimated})`}
               </button>
-              {more && (
+            )}
+            {viewMode === "parlay" && (
+              <div className="flex items-center gap-1.5 rounded-lg border border-navy-700 bg-navy-900 px-2.5 py-1 text-xs text-slate-300">
+                <span>Cuota:</span>
+                <input type="number" step="0.05" min="1.20" max="2.50" value={minOdds}
+                  onChange={(e) => setMinOdds(Math.max(1.2, Number(e.target.value) || 1.3))}
+                  className="w-14 rounded bg-navy-850 px-1.5 py-0.5 text-center font-mono text-white outline-none" />
+                <span>a</span>
+                <input type="number" step="0.05" min="1.30" max="3.00" value={maxOdds}
+                  onChange={(e) => setMaxOdds(Math.max(minOdds, Number(e.target.value) || 1.75))}
+                  className="w-14 rounded bg-navy-850 px-1.5 py-0.5 text-center font-mono text-white outline-none" />
+              </div>
+            )}
+          </div>
+
+          {/* MODO 1: DERECHAS */}
+          {viewMode === "derechas" && (
+            <>
+              <Combo picks={top} oddsMode={oddsMode} onOpen={open} />
+              <div className="flex items-baseline gap-2">
+                <h2 className="text-lg font-bold text-white">Derechas recomendadas</h2>
+                <span className="text-xs text-slate-400">{top.length} · valor real (+EV), consistencia y simulación Monte Carlo</span>
+              </div>
+              {top.length ? (
                 <div className="grid gap-2 xl:grid-cols-2">
-                  {rest.slice(0, 40).map((p) => <PickRow key={p.id} p={p} oddsMode={oddsMode} onOpen={open} />)}
+                  {top.map((p, i) => <PickRow key={p.id} p={p} n={i + 1} oddsMode={oddsMode} track={byId.get(p.id)} onOpen={open} />)}
+                </div>
+              ) : <div className="card p-6 text-center text-sm text-slate-400">Ningún pick recomendado {q || stat !== "ALL" || game !== "ALL" ? "con estos filtros" : "por ahora"}.</div>}
+
+              {rest.length > 0 && (
+                <section className="flex flex-col gap-2">
+                  <button className="self-start text-sm font-semibold text-slate-300 hover:text-white" onClick={() => setMore(!more)}>
+                    {more ? "▾" : "▸"} Resto del tablero ({rest.length}) <span className="font-normal text-slate-500">· visibles para análisis completo</span>
+                  </button>
+                  {more && (
+                    <div className="grid gap-2 xl:grid-cols-2">
+                      {rest.map((p) => <PickRow key={p.id} p={p} oddsMode={oddsMode} track={byId.get(p.id)} onOpen={open} />)}
+                    </div>
+                  )}
+                </section>
+              )}
+            </>
+          )}
+
+          {/* MODO 2: LÍNEAS BAJAS (1.30+) */}
+          {viewMode === "parlay" && (
+            <>
+              <SafeParlayCard parlay={safeParlay} oddsMode={oddsMode} onOpenById={openByParent} />
+              <div className="flex items-baseline gap-2">
+                <h2 className="text-lg font-bold text-white">Líneas bajas para Parlays</h2>
+                <span className="text-xs text-slate-400">
+                  {parlayList.length} · ordenadas por Puntaje de Seguridad (piso P15/P20, hits L5/L10/Temp, estabilidad y edge)
+                </span>
+              </div>
+              {parlayList.length ? (
+                <div className="grid gap-2 xl:grid-cols-2">
+                  {parlayList.map((p, i) => (
+                    <ParlayPickRow key={p.id} p={p} n={i + 1} oddsMode={oddsMode} track={byId.get(p.id)} onOpen={openParlay} />
+                  ))}
+                </div>
+              ) : (
+                <div className="card p-6 text-center text-sm text-slate-400">
+                  No hay líneas bajas en el rango {minOdds.toFixed(2)}–{maxOdds.toFixed(2)} con estos filtros.
                 </div>
               )}
-            </section>
+            </>
+          )}
+
+          {/* MODO 3: TODO EL TABLERO */}
+          {viewMode === "all" && (
+            <>
+              <div className="flex items-baseline gap-2">
+                <h2 className="text-lg font-bold text-white">Todo el tablero</h2>
+                <span className="text-xs text-slate-400">{allBoardList.length} props · ambos lados sin recortes</span>
+              </div>
+              <div className="grid gap-2 xl:grid-cols-2">
+                {allBoardList.map((p, i) => <PickRow key={p.id} p={p} n={i + 1} oddsMode={oddsMode} track={byId.get(p.id)} onOpen={open} />)}
+              </div>
+            </>
           )}
         </>
       )}

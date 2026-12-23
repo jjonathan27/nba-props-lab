@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Bar, BarChart, Cell, LabelList, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
-import type { DayData, GameLog, Pick } from "../types";
+import type { DayData, GameLog, Pick, Side } from "../types";
 import { MARKET_COL } from "../types";
 import {
-  arrow, BOOK_TXT, COMBOS, fmtOdds, hm, pct, probAt, RISK_TXT, shortDate, SIDE_TXT, sideText, SLIDER,
-  STATUS_TXT, TIER_TXT, tierCls,
+  arrow, BOOK_TXT, fairOddsFromProb, fmtAm, fmtOdds, hm, pct, probAt, RISK_TXT, shortDate,
+  SIDE_TXT, sideText, STATUS_TXT, TIER_TXT, tierCls,
 } from "../lib";
 import { TeamTag } from "./PickRow";
 import { type TrackRow, trackBadge } from "./Tracker";
@@ -17,21 +17,28 @@ function hits(games: GameLog[], market: string, line: number, over: boolean) {
   return { h: v.filter((x) => (over ? x > line : x < line)).length, n: v.length };
 }
 
-/** Panel del jugador: gráfica de sus últimos partidos, barra para mover la línea y la recomendación. */
+/** Panel del jugador: simulador Monte Carlo, barra interactiva "Mueve la línea" y desglose técnico completo. */
 export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
   pick: Pick; data: DayData; oddsMode: "am" | "dec"; track?: TrackRow; onClose: () => void;
 }) {
   const pl = data.players[String(pick.player_id)];
-  const over = pick.side === "OVER";
-  const slider = over && !COMBOS.has(pick.market) ? SLIDER[pick.market] : undefined;
+  const [sliderSide, setSliderSide] = useState<Side>(pick.side);
   const [line, setLine] = useState(pick.line);
   const [view, setView] = useState<View>("l5");
-  useEffect(() => { setLine(pick.line); setView("l5"); }, [pick.id]);
+
+  useEffect(() => {
+    setLine(pick.line);
+    setSliderSide(pick.side);
+    setView("l5");
+  }, [pick.id, pick.line, pick.side]);
+
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k);
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
   }, [onClose]);
 
+  const over = sliderSide === "OVER";
   const games = pl?.games ?? [];
   const rivalGames = pl?.h2h ?? [];
   const shown = view === "l5" ? games.slice(0, 5) : view === "l10" ? games.slice(0, 10) : rivalGames.slice(0, 10);
@@ -40,45 +47,44 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
     name: `${g.home ? "vs" : "@"} ${g.opp}`, date: shortDate(g.game_date), v: Number(g[col]), min: g.min,
   }));
 
-  // barra: líneas .5 en pasos de 2 (puntos) o 1 (rebotes, asistencias, triples)
+  // Líneas .5 disponibles desde la simulación Monte Carlo (incluye línea derecha y parlay baja si existe)
   const options = useMemo(() => {
-    if (!slider) return [pick.line];
-    const out: number[] = [];
-    for (let k = -Math.floor(slider.range / slider.step); k <= Math.floor(slider.range / slider.step); k++) {
-      const v = pick.line + k * slider.step;
-      if (v >= 0.5) out.push(Math.round(v * 2) / 2);
+    const set = new Set<number>();
+    if (pick.sim_curve && pick.sim_curve.length) {
+      for (const pt of pick.sim_curve) set.add(pt.line);
+    } else {
+      const span = pick.market === "PTS" || pick.market === "PRA" || pick.market === "PR" || pick.market === "PA" ? 8 : 4;
+      for (let d = -span; d <= span; d++) {
+        const v = Math.round((pick.line + d) * 2) / 2;
+        if (v >= 0.5) set.add(v);
+      }
     }
-    return out;
-  }, [slider, pick.line]);
-  const prob = line === pick.line ? pick.p_model / 100 : probAt(pick, line);
-  const suggested = useMemo(() => {
-    if (!slider) return null;
-    const ok = options.filter((l) => (l === pick.line ? pick.p_model / 100 : probAt(pick, l)) >= 0.7);
-    return ok.length ? Math.max(...ok) : null;
-  }, [options, pick, slider]);
-  // si la recomendación es "Menos de", calcula el "Más de" en líneas más bajas (sí se pueden modificar)
-  const altOver = useMemo(() => {
-    const cfg = SLIDER[pick.market];
-    if (over || !cfg) return null;
-    const asOver = { ...pick, side: "OVER" as const, p_model: 100 - pick.p_model };
-    const out = [];
-    for (let k = 1; k <= 3; k++) {
-      const l = pick.line - k * cfg.step;
-      if (l < 0.5) break;
-      const hh = hits(games.slice(0, 10), pick.market, l, true);
-      out.push({ line: l, p: probAt(asOver, l), h10: hh.h, n10: hh.n });
-    }
-    return out.length ? out : null;
-  }, [pick, over, games]);
+    set.add(pick.line);
+    if (pick.parlay_alt) set.add(pick.parlay_alt.line);
+    return [...set].sort((a, b) => a - b);
+  }, [pick.sim_curve, pick.line, pick.parlay_alt, pick.market]);
+
+  const prob = line === pick.line && sliderSide === pick.side ? pick.p_model / 100 : probAt(pick, line, sliderSide);
+  const fair = fairOddsFromProb(prob);
+
   const h5 = hits(games.slice(0, 5), pick.market, line, over);
   const h10 = hits(games.slice(0, 10), pick.market, line, over);
+  const hS = hits(games, pick.market, line, over);
   const hR = hits(rivalGames, pick.market, line, over);
+
   const tb = track ? trackBadge(track) : null;
   const real = pick.line_source === "mercado";
   const injOf = (t: string) => data.injuries.filter((i) => i.team === t && ["OUT", "DOUBTFUL", "GTD"].includes(i.status));
   const injTeam = injOf(pick.team), injOpp = injOf(pick.opp);
   const yMax = Math.max(line, ...chart.map((c) => c.v), 1) * 1.15;
   const yTop = yMax > 20 ? Math.ceil(yMax / 5) * 5 : yMax > 6 ? Math.ceil(yMax / 2) * 2 : Math.ceil(yMax);
+
+  const vol = pick.tech_breakdown?.shooting_volume;
+  const rebAll = pick.tech_breakdown?.rebounds_allowed;
+  const paceInfo = pick.tech_breakdown?.pace;
+  const teamH2h = pick.team_h2h;
+  const myVenue = pick.home ? pick.venue_form?.home_season : pick.venue_form?.away_season;
+  const oppVenue = pick.home ? pick.opp_venue_form?.away_season : pick.opp_venue_form?.home_season;
 
   return (
     <div className="fixed inset-0 z-50 flex items-start justify-center overflow-auto bg-black/70 p-4 md:p-8" onClick={onClose}>
@@ -94,7 +100,7 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
             </div>
             <div className="mt-1 text-2xl font-extrabold text-white">{pick.player}</div>
             <div className="mt-0.5 text-xs text-slate-400">
-              Promedio {pick.season_avg ?? "—"} en la temporada · {pick.l10 ?? "—"} en sus últimos 10 · {pick.min_s ?? "—"} min por partido
+              L5: {pick.l5 ?? "—"} · L10: {pick.l10 ?? "—"} · Temp: {pick.season_avg ?? "—"} · {pick.min_s ?? "—"} min/juego
             </div>
           </div>
           <button className="btn" onClick={onClose}>✕</button>
@@ -102,7 +108,7 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
         {tb && <div className={`px-5 py-1.5 text-xs font-bold ${tb.c}`}>{tb.t}</div>}
 
         <div className="flex flex-col gap-4 p-5">
-          {/* recomendación */}
+          {/* recomendación principal + percentiles Monte Carlo */}
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-navy-700 bg-navy-850 px-4 py-3">
             <div className="min-w-0 flex-1">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Recomendación</div>
@@ -111,26 +117,39 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
                 <span className={`rounded-full px-2 py-0.5 font-bold ${tierCls(pick.tier)}`}>{TIER_TXT[pick.tier]}</span>
                 <span className="text-slate-300">{RISK_TXT[pick.risk]}</span>
                 <span className="text-slate-500">·</span>
-                <span className="text-slate-300">{real ? `${fmtOdds(pick.odds_dec, oddsMode)} en ${BOOK_TXT(pick.book)}` : "línea estimada por el modelo"}</span>
-                {pick.floor_pick && <span className="text-sky-300">🛡 Pick de piso</span>}
-                {pick.irregular && <span className="text-amber-300">Jugador irregular</span>}
+                <span className="text-slate-300">{real ? `${fmtOdds(pick.odds_dec, oddsMode)} en ${BOOK_TXT(pick.book)}` : "línea estimada"}</span>
+                <span className="text-slate-500">·</span>
+                <span className="text-slate-400">justo <b className="text-slate-200">{pick.fair_odds_dec.toFixed(2)} ({fmtAm(pick.fair_odds_am)})</b></span>
+                {pick.floor_pick && <span className="text-sky-300">🛡 Piso</span>}
               </div>
             </div>
             <div className="text-right">
               <div className="text-4xl font-extrabold text-white">{pick.p_model.toFixed(0)}%</div>
-              <div className="text-[11px] text-slate-400">probabilidad</div>
+              <div className="text-[11px] text-slate-400">probabilidad real</div>
             </div>
           </div>
 
-          {pick.casino?.length > 0 && (
-            <div className="rounded-xl border border-orange-400/40 bg-orange-500/10 px-4 py-3">
-              <div className="text-sm font-extrabold text-orange-300">⚠ RIESGO DE CASINAZO</div>
-              <ul className="mt-1 flex flex-col gap-1 text-sm text-orange-100">
-                {pick.casino_detail.map((x) => <li key={x.kind}>{x.label.replace(/^RIESGO DE CASINAZO /, "")}</li>)}
-              </ul>
-              <div className="mt-1 text-[11px] text-orange-200/70">El pick no se oculta: la casa ya ajustó y el valor puede ser menor de lo que parece.</div>
+          {/* Percentiles Monte Carlo + Consenso limpio / PM */}
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            <PctBox l="Piso P15" v={pick.sim_p15.toFixed(1)} />
+            <PctBox l="Piso P20" v={pick.sim_p20.toFixed(1)} />
+            <PctBox l="Mediana P50" v={pick.sim_p50.toFixed(1)} highlight />
+            <PctBox l="Techo P80" v={pick.sim_p80.toFixed(1)} />
+            <PctBox l="Proy. media" v={pick.proj.toFixed(1)} sub={`${pick.sim_n ?? 5000} sims`} />
+          </div>
+
+          {(pick.p_market != null || pick.pm_ref) && (
+            <div className="flex flex-wrap items-center gap-3 rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-100">
+              <span className="font-bold">Consenso limpio (sin vig):</span>
+              {pick.p_market != null && <span>Mercado: <b>{pick.p_market.toFixed(1)}%</b></span>}
+              {pick.implied_novig != null && <span>No-vig casa: <b>{pick.implied_novig.toFixed(1)}%</b></span>}
+              {pick.pm_ref && (
+                <span>{pick.pm_ref.source} ({pick.pm_ref.line}): <b>{(100 * pick.pm_ref.p_over).toFixed(1)}% Over</b> · justo {pick.pm_ref.fair_over_dec.toFixed(2)}</span>
+              )}
+              <span className="ml-auto text-indigo-200/80">Modelo puro: {pick.p_stats.toFixed(1)}%</span>
             </div>
           )}
+
           {/* gráfica */}
           <div>
             <div className="mb-2 flex items-center gap-2">
@@ -142,7 +161,7 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
               </div>
             </div>
             {chart.length ? (
-              <div className="h-80">
+              <div className="h-72">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={chart} margin={{ top: 18, right: 30, left: -18, bottom: 0 }}>
                     <XAxis dataKey="name" tick={{ fill: "#94a3b8", fontSize: 11 }} axisLine={false} tickLine={false} />
@@ -158,70 +177,110 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
                 </ResponsiveContainer>
               </div>
             ) : <div className="rounded-lg bg-navy-850 p-6 text-center text-sm text-slate-400">Sin partidos {view === "rival" ? `contra ${pick.opp} en las últimas dos temporadas` : ""}.</div>}
-            <div className="mt-2 grid grid-cols-3 gap-2 text-center">
-              {([["Últimos 5", h5], ["Últimos 10", h10], [`Vs ${pick.opp}`, hR]] as [string, { h: number; n: number }][]).map(([l, x]) => (
+            <div className="mt-2 grid grid-cols-4 gap-2 text-center">
+              {([["Últimos 5", h5], ["Últimos 10", h10], ["Temporada", hS], [`Vs ${pick.opp}`, hR]] as [string, { h: number; n: number }][]).map(([l, x]) => (
                 <div key={l} className="rounded-lg bg-navy-850 py-2">
-                  <div className="text-lg font-extrabold text-white">{x.n ? `${x.h}/${x.n}` : "—"}</div>
+                  <div className="text-base font-extrabold text-white">{x.n ? `${x.h}/${x.n}` : "—"}</div>
                   <div className="text-[11px] text-slate-400">{l}{x.n ? ` · ${pct(x.h, x.n)}%` : ""}</div>
                 </div>
               ))}
             </div>
           </div>
 
-          {/* barra para mover la línea (solo "Más de" en puntos, rebotes, asistencias y triples) */}
-          {slider ? (
-            <div className="rounded-xl border border-navy-700 bg-navy-850 px-4 py-3">
-              <div className="flex flex-wrap items-baseline gap-2">
-                <div className="text-sm font-bold text-white">Mueve la línea</div>
-                <div className="text-[11px] text-slate-400">Línea de la casa: {pick.line}{suggested != null && <> · sugerida (70% o más): <button className="font-semibold text-sky-300 hover:underline" onClick={() => setLine(suggested)}>{suggested}</button></>}</div>
-                <div className="ml-auto text-right">
-                  <span className={`text-lg font-extrabold ${sideText(pick.side)}`}>{arrow(pick.side)} {line}</span>
-                  <span className="ml-2 text-lg font-extrabold text-white">{(100 * prob).toFixed(0)}%</span>
-                </div>
+          {/* BARRA MEJORADA "MUEVE LA LÍNEA" (simulación Monte Carlo + hits reales) */}
+          <div className="rounded-xl border border-navy-700 bg-navy-850 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="text-sm font-bold text-white">Mueve la línea</div>
+              <div className="flex rounded-full border border-navy-700 p-0.5 text-[11px] font-semibold">
+                <button onClick={() => setSliderSide("OVER")}
+                  className={`rounded-full px-2.5 py-0.5 ${over ? "bg-emerald-400/20 text-emerald-200" : "text-slate-400 hover:text-white"}`}>
+                  Más de
+                </button>
+                <button onClick={() => setSliderSide("UNDER")}
+                  className={`rounded-full px-2.5 py-0.5 ${!over ? "bg-violet-400/20 text-violet-200" : "text-slate-400 hover:text-white"}`}>
+                  Menos de
+                </button>
               </div>
-              <input type="range" className="mt-2 w-full accent-emerald-400" min={0} max={options.length - 1} step={1}
-                value={Math.max(0, options.indexOf(line))} onChange={(e) => setLine(options[Number(e.target.value)])} />
-              <div className="flex justify-between text-[10px] text-slate-500">{options.map((o) => <span key={o} className={o === pick.line ? "font-bold text-slate-200" : ""}>{o}</span>)}</div>
-              {line !== pick.line && <div className="mt-1 text-[11px] text-slate-400">Con otra línea el momio cambia: revísalo en tu casa.</div>}
-            </div>
-          ) : altOver ? (
-            <div className="rounded-xl border border-emerald-400/30 bg-emerald-400/5 px-4 py-3">
-              <div className="text-sm font-bold text-white">Alternativa: bajar la línea del “Más de”</div>
-              <div className="mt-1 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-sm">
-                {altOver.map((a) => (
-                  <span key={a.line}><span className="font-bold text-emerald-300">▲ Más de {a.line}</span>{" "}
-                    <span className="font-bold text-white">{(100 * a.p).toFixed(0)}%</span>{" "}
-                    <span className="text-xs text-slate-400">· cumplió {a.h10}/{a.n10} últimos 10</span></span>
-                ))}
+              <button onClick={() => { setSliderSide(pick.side); setLine(pick.line); }}
+                className="rounded-full border border-sky-400/40 bg-sky-400/10 px-2.5 py-0.5 text-[11px] font-semibold text-sky-200 hover:bg-sky-400/20">
+                Línea sugerida Derecha ({pick.line})
+              </button>
+              {pick.parlay_alt && (
+                <button onClick={() => { setSliderSide("OVER"); setLine(pick.parlay_alt!.line); }}
+                  className="rounded-full border border-emerald-400/40 bg-emerald-400/10 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-200 hover:bg-emerald-400/20">
+                  Línea segura Parlay ({pick.parlay_alt.line} · {fmtOdds(pick.parlay_alt.odds_dec, oddsMode)})
+                </button>
+              )}
+              <div className="ml-auto text-right">
+                <span className={`text-lg font-extrabold ${sideText(sliderSide)}`}>{arrow(sliderSide)} {line}</span>
+                <span className="ml-2 text-lg font-extrabold text-white">{(100 * prob).toFixed(1)}%</span>
+                <span className="ml-2 font-mono text-xs text-slate-300">justo {fair.text}</span>
               </div>
-              <div className="mt-1 text-[11px] text-slate-400">El “Menos de” no se puede modificar en la casa; el “Más de” con línea más baja sí, pero paga menos. Revisa el momio en tu casa.</div>
             </div>
-          ) : (
-            <div className="rounded-lg bg-navy-850 px-4 py-2 text-[11px] text-slate-400">
-              {!over ? "Los “Menos de” no se pueden modificar en la casa: se usa la línea del mercado."
-                : "Las estadísticas combinadas no se pueden modificar: se usa la línea del mercado."}
+            <input type="range" className="mt-2 w-full accent-emerald-400" min={0} max={options.length - 1} step={1}
+              value={Math.max(0, options.indexOf(line))} onChange={(e) => setLine(options[Number(e.target.value)])} />
+            <div className="flex justify-between text-[10px] text-slate-500">
+              {options.filter((_, idx) => options.length <= 14 || idx % 2 === 0 || idx === options.length - 1).map((o) => (
+                <span key={o} className={o === pick.line ? "font-bold text-sky-300" : pick.parlay_alt?.line === o ? "font-bold text-emerald-300" : ""}>{o}</span>
+              ))}
             </div>
-          )}
+            {!over && (
+              <div className="mt-2 rounded bg-amber-400/10 px-2.5 py-1 text-[11px] text-amber-200">
+                Aviso: algunas casas limitan o no ofrecen líneas alternas de “Menos de”. Verifica disponibilidad y momio en tu casa.
+              </div>
+            )}
+          </div>
 
-          {/* por qué */}
+          {/* Por qué y Riesgos ordenados */}
           <div className="grid gap-3 md:grid-cols-2">
             <div>
-              <div className="mb-1.5 text-sm font-bold text-white">Por qué</div>
+              <div className="mb-1.5 text-sm font-bold text-white">Por qué (sentido común)</div>
               <ul className="flex flex-col gap-1.5 text-sm text-slate-300">
-                {pick.reasons.slice(0, 3).map((r, i) => <li key={i} className="flex gap-2"><span className="text-sky-300">•</span><span>{r}</span></li>)}
+                {pick.reasons.map((r, i) => <li key={i} className="flex gap-2"><span className="text-sky-300">•</span><span>{r}</span></li>)}
               </ul>
             </div>
             <div>
-              <div className="mb-1.5 text-sm font-bold text-white">Qué puede salir mal</div>
+              <div className="mb-1.5 text-sm font-bold text-white">Riesgos más altos (ordenados)</div>
               {pick.risks.length ? (
                 <ul className="flex flex-col gap-1.5 text-sm text-slate-300">
-                  {pick.risks.slice(0, 3).map((r, i) => <li key={i} className="flex gap-2"><span className="text-amber-300">!</span><span>{r.label}</span></li>)}
+                  {pick.risks.slice(0, 5).map((r, i) => (
+                    <li key={i} className="flex gap-2">
+                      <span className={r.sev === "alta" ? "text-amber-400 font-bold" : "text-slate-400"}>!</span>
+                      <span>{r.label}</span>
+                    </li>
+                  ))}
                 </ul>
-              ) : <div className="text-sm text-slate-400">Nada importante.</div>}
+              ) : <div className="text-sm text-slate-400">Sin riesgos relevantes.</div>}
             </div>
           </div>
 
-          {/* bajas y dudas de los dos equipos (reporte de lesionados) */}
+          {/* DESGLOSE TÉCNICO SIEMPRE VISIBLE */}
+          <div className="rounded-xl border border-navy-700 bg-navy-900 p-4">
+            <div className="mb-2.5 text-sm font-bold text-white">Desglose técnico del partido y del jugador</div>
+            <div className="grid gap-2 text-xs md:grid-cols-3">
+              <Ctx t="Volumen de tiros (L5 / Temp)" v={vol ? `FGA ${vol.fga_l5}/${vol.fga_s} · 3PA ${vol.fg3a_l5}/${vol.fg3a_s} · FTA ${vol.fta_l5}/${vol.fta_s}` : "—"} />
+              <Ctx t="Estabilidad de minutos" v={vol ? `${vol.min_l5} L5 · ${vol.min_l10} L10 · ${vol.min_s} temp (CV ${(vol.min_cv * 100).toFixed(0)}%)` : "—"} />
+              <Ctx t="Ritmo del rival" v={paceInfo ? `${paceInfo.opp_pace} pos. (#${paceInfo.opp_pace_rank}/30) · L10 ${paceInfo.opp_pace_l10}` : "—"} />
+              <Ctx t="Rebotes permitidos (1-30)" v={rebAll ? `Tot ${rebAll.reb} (#${rebAll.reb_rank}) · Of ${rebAll.oreb} (#${rebAll.oreb_rank}) · Def ${rebAll.dreb} (#${rebAll.dreb_rank})` : "—"} />
+              <Ctx t={`Forma ${pick.team} (${pick.home ? "en casa" : "de visita"})`} v={myVenue ? `${myVenue.w}-${myVenue.l} (dif. ${myVenue.net > 0 ? "+" : ""}${myVenue.net}) · ${pick.form ? `L10 ${pick.form.w}-${pick.form.l}` : ""}` : "—"} />
+              <Ctx t={`Forma ${pick.opp} (${pick.home ? "de visita" : "en casa"})`} v={oppVenue ? `${oppVenue.w}-${oppVenue.l} (dif. ${oppVenue.net > 0 ? "+" : ""}${oppVenue.net}) · ${pick.opp_form ? `L10 ${pick.opp_form.w}-${pick.opp_form.l}` : ""}` : "—"} />
+              <Ctx t="H2H equipo vs rival" v={teamH2h?.n ? `${teamH2h.wins}-${teamH2h.losses} (${teamH2h.n} j.) · dif. ${teamH2h.avg_diff! > 0 ? "+" : ""}${teamH2h.avg_diff} · total ${teamH2h.avg_total}` : "Sin datos suficientes"} />
+              <Ctx t="Árbitros asignados" v={pick.referees ? `${pick.referees.officials.join(", ")} · ${pick.referees.label}` : "Aún sin publicación oficial"} />
+              <Ctx t="Tabla / Fatiga / Viaje" v={[
+                pick.standings ? `#${pick.standings.conf_rank} ${pick.standings.conf} (${pick.standings.wins}-${pick.standings.losses})` : null,
+                pick.b2b ? "B2B" : pick.three_in_four ? "3 en 4" : "descansado",
+                pick.long_road_trip ? `gira #${pick.road_trip_len}` : null,
+                pick.altitude ? `altitud (${pick.altitude_venue})` : null,
+              ].filter(Boolean).join(" · ") || "—"} />
+            </div>
+            {(pick.blowout_pct > 0 || pick.foul_trouble_pct > 0) && (
+              <div className="mt-2 text-[11px] text-slate-400">
+                Riesgos simulados: paliza <b>{pick.blowout_pct.toFixed(0)}%</b> · problema de faltas (5+ PF) <b>{pick.foul_trouble_pct.toFixed(0)}%</b>
+              </div>
+            )}
+          </div>
+
+          {/* bajas y dudas */}
           <div>
             <div className="grid gap-2 md:grid-cols-2">
               <Inj team={pick.team} list={injTeam} noReport={!data.summary.injury_source} />
@@ -229,20 +288,14 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
             </div>
             {data.summary.injury_pdf && (
               <div className="mt-1 text-[11px] text-slate-500">
-                Según el reporte oficial NBA de {pdfTime(data.summary.injury_pdf)} ·{" "}
+                Reporte oficial NBA de {pdfTime(data.summary.injury_pdf)} ·{" "}
                 <a className="text-sky-300 hover:underline" href={data.summary.injury_pdf} target="_blank" rel="noreferrer">ver PDF</a>
               </div>
             )}
           </div>
+
           <details className="text-xs text-slate-400">
-            <summary className="cursor-pointer select-none text-slate-300">Más contexto y todos los datos</summary>
-            <div className="mt-2 grid gap-2 md:grid-cols-3">
-              <Ctx t={`Forma de ${pick.team}`} v={pick.form ? `${pick.form.w}-${pick.form.l} últimos ${pick.form.w + pick.form.l} · dif. ${pick.form.net > 0 ? "+" : ""}${pick.form.net}` : "—"} />
-              <Ctx t={`Forma de ${pick.opp}`} v={pick.opp_form ? `${pick.opp_form.w}-${pick.opp_form.l} últimos ${pick.opp_form.w + pick.opp_form.l} · dif. ${pick.opp_form.net > 0 ? "+" : ""}${pick.opp_form.net}` : "—"} />
-              <Ctx t={pick.home ? "Como local" : "Como visitante"} v={pick.venue_n ? `cumplió ${pick.venue_hit}% en ${pick.venue_n} partidos` : `cumplió ${pick.venue_hit}% (temporada)`} />
-              <Ctx t="Proyección del modelo" v={`${pick.proj.toFixed(1)} · ${pick.b2b ? "segundo partido seguido" : "con descanso"}`} />
-              <Ctx t="Efecto de las bajas" v={pick.vacancy.boost_pct ? `${pick.vacancy.boost_pct > 0 ? "+" : ""}${pick.vacancy.boost_pct}% para él` : "sin efecto"} />
-            </div>
+            <summary className="cursor-pointer select-none text-slate-300">Ver tabla detallada de factores</summary>
             <div className="mt-2 grid gap-x-4 gap-y-1 md:grid-cols-2">
               {pick.details.map(([k, v]) => <div key={k} className="flex gap-2"><span className="shrink-0 text-slate-500">{k}:</span><span className="text-slate-300">{v}</span></div>)}
             </div>
@@ -253,8 +306,18 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
   );
 }
 
+function PctBox({ l, v, sub, highlight }: { l: string; v: string; sub?: string; highlight?: boolean }) {
+  return (
+    <div className={`rounded-lg px-3 py-2 text-center ${highlight ? "bg-sky-500/15 ring-1 ring-sky-400/40" : "bg-navy-850"}`}>
+      <div className="text-[10px] uppercase tracking-wider text-slate-400">{l}</div>
+      <div className="text-lg font-extrabold text-white">{v}</div>
+      {sub && <div className="text-[10px] text-slate-500">{sub}</div>}
+    </div>
+  );
+}
+
 function Ctx({ t, v }: { t: string; v: string }) {
-  return <div className="rounded-lg bg-navy-850 px-3 py-2"><div className="text-slate-500">{t}</div><div className="text-slate-200">{v}</div></div>;
+  return <div className="rounded-lg bg-navy-850 px-3 py-2"><div className="text-[10px] uppercase tracking-wider text-slate-500">{t}</div><div className="mt-0.5 text-slate-200">{v}</div></div>;
 }
 
 const ST: Record<string, [string, string]> = {
@@ -280,7 +343,6 @@ function Inj({ team, list, noReport }: { team: string; list: { player_name: stri
   );
 }
 
-/** "Injury-Report_2026-12-08_11_45AM.pdf" -> "las 11:45 AM (hora del Este) del 08/12" */
 function pdfTime(url: string) {
   const m = url.match(/(\d{4})-(\d{2})-(\d{2})_(\d{2})_(\d{2})(AM|PM)/);
   return m ? `las ${m[4]}:${m[5]} ${m[6]} (hora del Este) del ${m[3]}/${m[2]}` : "hoy";
