@@ -1253,8 +1253,9 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
         over_offset_for_parlay = 0.0
 
         # ---- Busca el mejor escalón de línea baja (1.30–1.75) para Parlays
+        # Solo estadísticas simples ajustables (las casas no permiten ajustar PRA/PR/PA/RA)
         parlay_alt = None
-        if status not in ("OUT", "DOUBTFUL") and gp >= 6 and min_s >= 20.0:
+        if market in ("PTS", "REB", "AST", "3PM") and status not in ("OUT", "DOUBTFUL") and gp >= 6 and min_s >= 20.0:
             po_base = p_over / max(1e-9, 1.0 - p_push)
             sd_est = dist.blended_sd(market, raw_est if raw_est == raw_est else proj, sd_emp, gp)
             cand_low = _find_parlay_low(

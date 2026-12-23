@@ -113,7 +113,7 @@ function SafeParlayCard({
       <div className="mb-2 flex flex-wrap items-baseline gap-2">
         <div className="font-bold text-white">🛡 Combinada Segura Sugerida</div>
         <div className="text-xs text-slate-400">
-          {parlay.legs.length} patas de partidos distintos · cuota objetivo 2.00–3.00
+          {parlay.legs.length} patas de partidos distintos · paga aprox. {parlay.combined_dec.toFixed(2)}x ({fmtAm(parlay.combined_am)})
         </div>
         <div className="ml-auto font-mono text-sm font-extrabold text-emerald-300">
           {oddsMode === "am" ? fmtAm(parlay.combined_am) : `${parlay.combined_dec.toFixed(2)}x`}
@@ -126,15 +126,12 @@ function SafeParlayCard({
             <TeamTag t={lg.team} />
             <span className="font-semibold text-white">{lg.player}</span>
             <span className="font-semibold text-emerald-300">▲ Más de {lg.line} {lg.market_label.toLowerCase()}</span>
-            <span className="rounded bg-emerald-400/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200">
-              Seg {lg.parlay_score.toFixed(0)}
-            </span>
             <span className="ml-auto font-mono text-xs text-slate-300">
-              {lg.p_model.toFixed(0)}% vs {lg.implied.toFixed(0)}% · <b>{fmtOdds(lg.odds_dec, oddsMode)}</b>
+              {lg.p_model.toFixed(0)}% · <b>{fmtOdds(lg.odds_dec, oddsMode)}</b>
             </span>
             {lg.top_risk && (
               <div className="w-full text-[11px] text-amber-200/80">
-                ! Riesgo más alto: {lg.top_risk}
+                ! Riesgo principal: {lg.top_risk}
               </div>
             )}
           </button>
@@ -142,11 +139,10 @@ function SafeParlayCard({
       </div>
       <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-navy-850 px-3 py-2 text-xs">
         <span className="text-slate-300">
-          Probabilidad conjunta real: <b className="text-white">{parlay.joint_prob.toFixed(1)}%</b>{" "}
-          <span className="text-slate-500">(implícita {parlay.implied_joint_prob.toFixed(1)}%)</span>
+          Probabilidad de que salgan todas: <b className="text-white">{parlay.joint_prob.toFixed(0)}%</b>
         </span>
         <span className={`font-bold ${parlay.ev_pct >= 0 ? "text-emerald-300" : "text-amber-300"}`}>
-          EV estimado {parlay.ev_pct >= 0 ? "+" : ""}{parlay.ev_pct.toFixed(1)}% · cuota {parlay.combined_dec.toFixed(2)} ({fmtAm(parlay.combined_am)})
+          {parlay.ev_pct >= 0 ? "Buena relación riesgo / pago" : "Cuota ajustada"}
         </span>
       </div>
     </div>
@@ -240,8 +236,8 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
           <div className="font-bold text-white">{isToday ? "Hoy" : date}</div>
           <div className="text-xs text-slate-400">
             {!day ? "cargando…" : day.rows.length
-              ? `${day.rows.length} picks guardados · ${data.summary.sim_n ?? 5000} sims Monte Carlo`
-              : `${data.summary.picks} picks analizados · ${data.summary.sim_n ?? 5000} sims`}
+              ? `${day.rows.length} picks guardados hoy · ${data.summary.games} partidos`
+              : `${data.summary.games} partidos hoy`}
           </div>
           {day?.rows.length ? <div className="ml-auto"><Score c={day.counts} compact /></div> : null}
         </div>
@@ -364,7 +360,7 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
               <Combo picks={top} oddsMode={oddsMode} onOpen={open} />
               <div className="flex items-baseline gap-2">
                 <h2 className="text-lg font-bold text-white">Derechas recomendadas</h2>
-                <span className="text-xs text-slate-400">{top.length} · valor real (+EV), consistencia y simulación Monte Carlo</span>
+                <span className="text-xs text-slate-400">{top.length} · mejores opciones en línea normal</span>
               </div>
               {top.length ? (
                 <div className="grid gap-2 xl:grid-cols-2">
@@ -394,7 +390,7 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
               <div className="flex items-baseline gap-2">
                 <h2 className="text-lg font-bold text-white">Líneas bajas para Parlays</h2>
                 <span className="text-xs text-slate-400">
-                  {parlayList.length} · ordenadas por Puntaje de Seguridad (piso P15/P20, hits L5/L10/Temp, estabilidad y edge)
+                  {parlayList.length} · solo estadísticas ajustables (puntos, rebotes, asistencias y triples)
                 </span>
               </div>
               {parlayList.length ? (

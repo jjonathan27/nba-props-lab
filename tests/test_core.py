@@ -377,6 +377,7 @@ def test_lineas_bajas_130_y_parlay_score(day):
     pps = day["parlay_picks"]
     assert pps, "la demo debe producir líneas bajas para parlays"
     for p in pps:
+        assert p["market"] in {"PTS", "REB", "AST", "3PM"}
         assert 1.30 <= p["odds_dec"] <= 1.75
         assert 0 <= p["parlay_score"] <= 100
         assert p["side"] == "OVER"
