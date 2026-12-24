@@ -100,7 +100,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="mx-auto flex max-w-[1200px] flex-col gap-4 px-5 py-5">
+      <main className="mx-auto flex max-w-[1200px] flex-col gap-5 px-5 py-6">
         {error && <div className="rounded-lg border border-amber-400/50 bg-amber-400/10 px-4 py-2 text-sm text-amber-100">⚠ {error}</div>}
         {status && !status.demo && status.history_last && status.history_last < todayMx(-1) && !hist?.running && (
           <div className="rounded-lg border border-amber-400/40 bg-amber-400/10 px-4 py-2 text-sm text-amber-100">
