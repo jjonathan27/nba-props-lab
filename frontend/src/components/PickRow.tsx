@@ -69,7 +69,9 @@ export default function PickRow({ p, n, track, oddsMode, onOpen }: {
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-slate-400">
           <span>Prom. L10: <b className="font-medium text-slate-200">{p.l10 ?? "—"}</b></span>
           <span className="text-slate-600">·</span>
-          <span>Cumplió <b className="font-medium text-slate-200">{p.hit_l10}</b></span>
+          <span>Cumplió <b className="font-medium text-slate-200">{p.hit_l10}</b> (L10)</span>
+          <span className="text-slate-600">·</span>
+          <span><b className="font-medium text-slate-200">{p.hit_season}</b> (temp.)</span>
           <span className="text-slate-600">·</span>
           {price ? <span className={`font-medium ${price.c}`}>{price.t}</span> : <span className="text-slate-500">Línea estimada</span>}
         </div>
