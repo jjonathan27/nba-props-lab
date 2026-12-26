@@ -18,20 +18,23 @@ function hits(games: GameLog[], market: string, line: number, over: boolean) {
 }
 
 /** Panel del jugador en lenguaje claro; la jerga cuantitativa vive en "Datos avanzados del modelo". */
-export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
-  pick: Pick; data: DayData; oddsMode: "am" | "dec"; track?: TrackRow; onClose: () => void;
+export default function PlayerPanel({
+  pick, data, oddsMode, track, initialLine, initialSide, fromParlay, onClose,
+}: {
+  pick: Pick; data: DayData; oddsMode: "am" | "dec"; track?: TrackRow;
+  initialLine?: number; initialSide?: Side; fromParlay?: boolean; onClose: () => void;
 }) {
   const pl = data.players[String(pick.player_id)];
   const isCombo = COMBOS.has(pick.market);
-  const [sliderSide, setSliderSide] = useState<Side>(pick.side);
-  const [line, setLine] = useState(pick.line);
-  const [view, setView] = useState<View>("l5");
+  const [sliderSide, setSliderSide] = useState<Side>(initialSide ?? pick.side);
+  const [line, setLine] = useState(initialLine ?? pick.line);
+  const [view, setView] = useState<View>("l10");
 
   useEffect(() => {
-    setLine(pick.line);
-    setSliderSide(pick.side);
-    setView("l5");
-  }, [pick.id, pick.line, pick.side]);
+    setLine(initialLine ?? pick.line);
+    setSliderSide(initialSide ?? pick.side);
+    setView(fromParlay ? "l10" : "l5");
+  }, [pick.id, pick.line, pick.side, initialLine, initialSide, fromParlay]);
 
   useEffect(() => {
     const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -79,26 +82,30 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
   const hR = hits(rivalGames, pick.market, line, over);
 
   // Veredicto en vivo: ¿sigue siendo recomendable en la línea elegida?
+  const h5Pct = h5.n ? (100 * h5.h) / h5.n : 0;
   const h10Pct = h10.n ? (100 * h10.h) / h10.n : 0;
   const hSPct = hS.n ? (100 * hS.h) / hS.n : 0;
+  const isAtStd = Math.abs(line - pick.line) < 1e-6 && sliderSide === pick.side;
+  const isAtParlay = !!(over && pick.parlay_alt && Math.abs(line - pick.parlay_alt.line) < 1e-6);
+
   const verdict = useMemo(() => {
     const pPct = Math.round(100 * prob);
     const minTxt = fmtOdds(minDec, oddsMode);
-    if (over && prob >= 0.74 && h10Pct >= 70 && hSPct >= 65 && pick.risk !== "ALTO") {
+    if (over && prob >= 0.72 && h5Pct >= 80 && h10Pct >= 80 && hSPct >= 75 && pick.risk !== "ALTO") {
       return {
         tone: "border-emerald-400/40 bg-emerald-500/10 text-emerald-100",
         title: "✓ Sí sigue siendo recomendable para Parlay",
-        body: `Probabilidad de ${pPct}%, cumplió ${h10.h} de ${h10.n} recientes y ${hS.h} de ${hS.n} en la temporada. Te conviene si paga al menos ${minTxt}.`,
+        body: `Probabilidad real de ${pPct}%, cumplió ${h5.h}/${h5.n} últimos 5, ${h10.h}/${h10.n} últimos 10 y ${hS.h}/${hS.n} en la temporada. Conviene desde ${minTxt}.`,
       };
     }
-    if (over && prob >= 0.68 && h10Pct >= 60 && pick.risk !== "ALTO") {
+    if (over && prob >= 0.68 && h10Pct >= 70 && pick.risk !== "ALTO") {
       return {
         tone: "border-amber-400/40 bg-amber-500/10 text-amber-100",
         title: "⚠ Aceptable con precaución para Parlay",
-        body: `Probabilidad de ${pPct}% (${h10.h} de ${h10.n} recientes), pero con menor colchón de seguridad. Te conviene si paga al menos ${minTxt}.`,
+        body: `Probabilidad de ${pPct}% (${h5.h}/${h5.n} L5 · ${h10.h}/${h10.n} L10), pero tiene menos margen de seguridad que una línea más baja. Conviene desde ${minTxt}.`,
       };
     }
-    if (prob >= 0.57 && h10Pct >= 60 && pick.risk !== "ALTO") {
+    if (prob >= 0.56 && h10Pct >= 60 && pick.risk !== "ALTO") {
       return {
         tone: "border-sky-400/40 bg-sky-500/10 text-sky-100",
         title: "✓ Recomendable para Derecha (no para Parlay seguro)",
@@ -108,9 +115,41 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
     return {
       tone: "border-rose-400/40 bg-rose-500/10 text-rose-100",
       title: "✗ Ya NO es recomendable en esta línea",
-      body: `La probabilidad baja a ${pPct}% o el historial (${h10.h} de ${h10.n} recientes) no respalda esta línea.`,
+      body: `La probabilidad baja a ${pPct}% o el historial reciente (${h10.h}/${h10.n} L10) no respalda esta línea.`,
     };
-  }, [prob, minDec, oddsMode, over, h10Pct, hSPct, h10.h, h10.n, hS.h, hS.n, pick.risk]);
+  }, [prob, minDec, oddsMode, over, h5Pct, h10Pct, hSPct, h5.h, h5.n, h10.h, h10.n, hS.h, hS.n, pick.risk]);
+
+  // Razones y riesgos coherentes con la línea actualmente seleccionada en la barra
+  const stdOnlyPrefixes = ["Racha reciente en contra", "Línea inflada", "Partidos muy", "Consenso limpio difiere", "Línea sospechosa"];
+  const activeReasons = useMemo(() => {
+    if (isAtStd) return pick.reasons;
+    const out = [
+      `En ${line}: cumplió ${h10.h} de ${h10.n} últimos 10 (${h5.h}/${h5.n} L5) y ${hS.h} de ${hS.n} en la temporada.`,
+      over
+        ? `En un mal día hace ${pick.sim_p20.toFixed(1)} y lo más esperado hoy es ${pick.sim_p50.toFixed(1)}.`
+        : `En un buen día hace ${pick.sim_p80.toFixed(1)} y lo más esperado hoy es ${pick.sim_p50.toFixed(1)}.`,
+    ];
+    for (const r of pick.reasons) {
+      if (out.length >= 4) break;
+      if (!r.includes(String(pick.line)) && !r.toLowerCase().includes("línea inflada")) {
+        out.push(r);
+      }
+    }
+    return out;
+  }, [isAtStd, pick.reasons, pick.line, pick.sim_p20, pick.sim_p50, pick.sim_p80, line, over, h5.h, h5.n, h10.h, h10.n, hS.h, hS.n]);
+
+  const activeRisks = useMemo(() => {
+    if (isAtStd) return pick.risks;
+    const filtered = pick.risks.filter((r) => !stdOnlyPrefixes.some((pref) => r.label.startsWith(pref)));
+    if (h5.n >= 5 && h5.h <= 2) {
+      filtered.unshift({
+        label: `En esta línea (${line}) solo cumplió ${h5.h} de sus últimos 5 partidos`,
+        w: h5.h === 2 ? 1.0 : 1.6,
+        sev: h5.h === 2 ? "baja" : "media",
+      });
+    }
+    return filtered;
+  }, [isAtStd, pick.risks, line, h5.h, h5.n]);
 
   const tb = track ? trackBadge(track) : null;
   const real = pick.line_source === "mercado";
@@ -153,22 +192,47 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
         {tb && <div className={`px-5 py-1.5 text-xs font-bold ${tb.c}`}>{tb.t}</div>}
 
         <div className="flex flex-col gap-4 p-5">
-          {/* recomendación principal */}
+          {/* recomendación principal (dinámica al abrir Parlay o mover la barra) */}
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-navy-700 bg-navy-850 px-4 py-3">
             <div className="min-w-0 flex-1">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Recomendación</div>
-              <div className={`text-xl font-extrabold ${sideText(pick.side)}`}>{arrow(pick.side)} {SIDE_TXT[pick.side]} {pick.line} <span className="text-slate-200">{pick.market_label.toLowerCase()}</span></div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                {isAtParlay ? "Línea baja para Parlay" : isAtStd ? "Recomendación" : "Línea ajustada"}
+              </div>
+              <div className={`text-xl font-extrabold ${sideText(sliderSide)}`}>
+                {arrow(sliderSide)} {SIDE_TXT[sliderSide]} {line} <span className="text-slate-200">{pick.market_label.toLowerCase()}</span>
+              </div>
               <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-                <span className={`rounded-full px-2 py-0.5 font-bold ${tierCls(pick.tier)}`}>{TIER_TXT[pick.tier]}</span>
-                <span className="text-slate-300">{RISK_TXT[pick.risk]}</span>
-                <span className="text-slate-500">·</span>
-                <span className="text-slate-300">{real ? `${fmtOdds(pick.odds_dec, oddsMode)} en ${BOOK_TXT(pick.book)}` : "línea estimada"}</span>
-                {priceLabel && <span className={`font-semibold ${priceLabel.c}`}>· {priceLabel.t}</span>}
-                {pick.floor_pick && <span className="text-sky-300">🛡 Piso seguro</span>}
+                {isAtParlay && pick.parlay_alt ? (
+                  <>
+                    <span className="rounded-full bg-emerald-400/20 px-2 py-0.5 font-bold text-emerald-200">
+                      Seguridad {pick.parlay_alt.parlay_score.toFixed(0)}/100
+                    </span>
+                    <span className="text-slate-300">
+                      {fmtOdds(pick.parlay_alt.odds_dec, oddsMode)} ({pick.parlay_alt.is_real_alt ? "línea real" : "línea sugerida"})
+                    </span>
+                    <span className="text-slate-500">·</span>
+                    <span className="text-slate-400">Línea normal: {pick.line}</span>
+                  </>
+                ) : isAtStd ? (
+                  <>
+                    <span className={`rounded-full px-2 py-0.5 font-bold ${tierCls(pick.tier)}`}>{TIER_TXT[pick.tier]}</span>
+                    <span className="text-slate-300">{RISK_TXT[pick.risk]}</span>
+                    <span className="text-slate-500">·</span>
+                    <span className="text-slate-300">{real ? `${fmtOdds(pick.odds_dec, oddsMode)} en ${BOOK_TXT(pick.book)}` : "línea estimada"}</span>
+                    {priceLabel && <span className={`font-semibold ${priceLabel.c}`}>· {priceLabel.t}</span>}
+                    {pick.floor_pick && <span className="text-sky-300">🛡 Piso seguro</span>}
+                  </>
+                ) : (
+                  <>
+                    <span className="text-slate-300">Conviene desde <b className="text-white">{fmtOdds(minDec, oddsMode)}</b></span>
+                    <span className="text-slate-500">·</span>
+                    <span className="text-slate-400">Línea normal: {pick.line}</span>
+                  </>
+                )}
               </div>
             </div>
             <div className="text-right">
-              <div className="text-4xl font-extrabold text-white">{pick.p_model.toFixed(0)}%</div>
+              <div className="text-4xl font-extrabold text-white">{(100 * prob).toFixed(0)}%</div>
               <div className="text-[11px] text-slate-400">probabilidad estimada</div>
             </div>
           </div>
@@ -271,26 +335,26 @@ export default function PlayerPanel({ pick, data, oddsMode, track, onClose }: {
             </div>
           )}
 
-          {/* Por qué y Riesgos ordenados */}
+          {/* Por qué y Riesgos ordenados (coherentes con la línea activa) */}
           <div className="grid gap-3 md:grid-cols-2">
             <div>
               <div className="mb-1.5 text-sm font-bold text-white">Por qué conviene</div>
               <ul className="flex flex-col gap-1.5 text-sm text-slate-300">
-                {pick.reasons.map((r, i) => <li key={i} className="flex gap-2"><span className="text-sky-300">•</span><span>{r}</span></li>)}
+                {activeReasons.map((r, i) => <li key={i} className="flex gap-2"><span className="text-sky-300">•</span><span>{r}</span></li>)}
               </ul>
             </div>
             <div>
               <div className="mb-1.5 text-sm font-bold text-white">Riesgos principales</div>
-              {pick.risks.length ? (
+              {activeRisks.length ? (
                 <ul className="flex flex-col gap-1.5 text-sm text-slate-300">
-                  {pick.risks.slice(0, 4).map((r, i) => (
+                  {activeRisks.slice(0, 4).map((r, i) => (
                     <li key={i} className="flex gap-2">
                       <span className={r.sev === "alta" ? "font-bold text-amber-400" : "text-slate-400"}>!</span>
                       <span>{r.label}</span>
                     </li>
                   ))}
                 </ul>
-              ) : <div className="text-sm text-slate-400">Sin riesgos relevantes.</div>}
+              ) : <div className="text-sm text-slate-400">Sin riesgos relevantes en esta línea.</div>}
             </div>
           </div>
 

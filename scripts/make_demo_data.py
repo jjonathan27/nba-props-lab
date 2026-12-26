@@ -135,7 +135,7 @@ def main(D: date | None = None):
                 hist = pg[pg.player_id == pl["player_id"]].tail(10)
                 for mk, col in (("PTS", "pts"), ("REB", "reb"), ("AST", "ast")):
                     ln = float(np.floor(hist[col].mean()) + 0.5)
-                    low_ln = max(0.5, ln - (3.0 if mk == "PTS" else 1.0))
+                    low_ln = max(0.5, ln - (6.0 if mk == "PTS" else 2.0))
                     for book in ("draftkings", "fanduel"):
                         ov = round(rng.uniform(1.8, 1.98), 3)
                         un = round(rng.uniform(1.8, 1.98), 3)
@@ -147,7 +147,7 @@ def main(D: date | None = None):
                         alt_lines.append({"date": D.isoformat(), "home": g["home"], "away": g["away"],
                                           "player_name": pl["player_name"], "player_norm": norm_name(pl["player_name"]),
                                           "market": mk, "line": low_ln,
-                                          "over_dec": round(rng.uniform(1.32, 1.56), 3),
+                                          "over_dec": round(rng.uniform(1.32, 1.52), 3),
                                           "under_dec": round(rng.uniform(2.35, 3.10), 3),
                                           "book": book, "source": "demo", "fetched_at": iso_now()})
     storage.upsert_df("prop_lines", pd.DataFrame(lines))  # demo: sin la regla de partidos empezados

@@ -43,9 +43,9 @@ def _beta_rate(rng: np.random.Generator, mean_p: float, strength: float, n: int)
 
 
 def _overdispersion(vals: np.ndarray, market: str) -> float:
-    """Razón varianza/media empírica encogida hacia un prior razonable por mercado."""
-    prior_map = {"PTS": 2.4, "REB": 1.65, "AST": 1.75, "3PM": 1.45}
-    prior = prior_map.get(market, 1.8)
+    """Razón varianza/media condicional (ya descontada la variación de minutos/ritmo)."""
+    prior_map = {"PTS": 1.45, "REB": 1.30, "AST": 1.35, "3PM": 1.22}
+    prior = prior_map.get(market, 1.35)
     n = len(vals)
     if n < 3:
         return prior
@@ -53,7 +53,7 @@ def _overdispersion(vals: np.ndarray, market: str) -> float:
     if m <= 0.3:
         return prior
     v = float(np.nanvar(vals, ddof=1))
-    emp = _clip(v / m, 1.05, 5.5)
+    emp = _clip(v / m, 1.02, 3.2)
     w = n / (n + 10.0)
     return w * emp + (1.0 - w) * prior
 
@@ -115,17 +115,17 @@ def simulate_player(
 
     sim_min = np.clip(rng.normal(min_mu, min_sd_eff, N), 4.0, 45.0)
 
-    # Probabilidad de paliza (recorta minutos de titulares)
+    # Probabilidad de paliza SOLO cuando hay exceso de ventaja (los promedios ya incluyen palizas normales)
     p_blow = 0.0
     if min_mu >= 24.0:
         if spread_abs is not None:
-            p_blow = _clip((spread_abs - 6.5) * 0.025, 0.0, 0.35)
+            p_blow = _clip((spread_abs - 9.5) * 0.025, 0.0, 0.25)
         elif net_gap is not None:
-            p_blow = _clip((net_gap - 6.5) * 0.018, 0.0, 0.25)
+            p_blow = _clip((net_gap - 10.5) * 0.018, 0.0, 0.20)
     if p_blow > 0.0:
         hit_blow = rng.random(N) < p_blow
         if hit_blow.any():
-            cut = rng.uniform(0.10, 0.28, size=int(hit_blow.sum()))
+            cut = rng.uniform(0.10, 0.26, size=int(hit_blow.sum()))
             sim_min[hit_blow] *= (1.0 - cut)
 
     # Probabilidad de foul trouble (árbitros estrictos + pf_s alto + rival que saca TL)
@@ -134,13 +134,17 @@ def simulate_player(
     sim_pf = rng.poisson(lam_pf)
     foul_hit = sim_pf >= 5
     if foul_hit.any():
-        cut_pf = rng.uniform(0.12, 0.26, size=int(foul_hit.sum()))
+        cut_pf = rng.uniform(0.10, 0.22, size=int(foul_hit.sum()))
         sim_min[foul_hit] *= (1.0 - cut_pf)
 
     sim_min = np.clip(sim_min, 4.0, 48.0)
     min_ratio = sim_min / max(float(sim_min.mean()), 1.0)
-    # Factor de impacto neto del recorte de minutos (paliza/faltas) vs minutos base esperados
-    haircut_ratio = _clip(float(sim_min.mean()) / max(min_mu, 1.0), 0.84, 1.06)
+    # Solo descontar el EXCESO de recorte respecto al histórico normal (~1.5%) para evitar doble castigo a los OVER
+    baseline_loss = 0.015
+    raw_haircut = float(sim_min.mean()) / max(min_mu, 1.0)
+    haircut_ratio = _clip(raw_haircut / (1.0 - baseline_loss), 0.90, 1.03)
+    if abs(haircut_ratio - 1.0) < 0.012:
+        haircut_ratio = 1.0
 
     # 3) Volumen de tiros (FGA, 3PA, FTA) coherente con minutos y entorno
     r_fga = rate("fga", 0.30)
@@ -179,11 +183,13 @@ def simulate_player(
     sim_ftm = rng.binomial(sim_fta, p_ft_draw).astype(float)
     sim_pts_raw = (2.0 * sim_fg2m + 3.0 * sim_fg3m + sim_ftm) * (env_score ** 0.35)
 
-    # Anclaje suave de PTS a la proyección contextual del motor (preservando el recorte por paliza/faltas)
+    # Anclaje suave de PTS a la proyección contextual del motor con redondeo probabilístico sin sesgo
     target_pts = max(0.2, proj_by_stat.get("pts", float(sim_pts_raw.mean())) * haircut_ratio)
     raw_pts_mean = max(float(sim_pts_raw.mean()), 0.5)
     pts_scale = _clip(target_pts / raw_pts_mean, 0.78, 1.25)
-    sim_pts = np.maximum(0.0, np.rint(sim_pts_raw * pts_scale))
+    pts_scaled = np.maximum(0.0, sim_pts_raw * pts_scale)
+    pts_floor = np.floor(pts_scaled)
+    sim_pts = pts_floor + (rng.random(N) < (pts_scaled - pts_floor)).astype(float)
 
     # Triples: si difiere mucho de la proyección contextual de 3PM, mezcla suave preservando conteos discretos
     target_3pm = max(0.05, proj_by_stat.get("fg3m", float(sim_fg3m.mean())) * haircut_ratio)

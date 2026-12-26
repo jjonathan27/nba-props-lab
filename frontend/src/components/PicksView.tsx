@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import type { DayData, ParlayPick, Pick, SafeParlay } from "../types";
+import type { DayData, ParlayPick, Pick, SafeParlay, Side } from "../types";
 import { arrow, COMBOS, decToAm, fmtAm, fmtOdds, SIDE_TXT, sideText, todayMx } from "../lib";
 import PickRow, { ParlayPickRow, TeamTag } from "./PickRow";
 import { Score, type TrackRow, useTracker } from "./Tracker";
@@ -17,7 +17,9 @@ function matchesStats(market: string, selected: string[]) {
   return false;
 }
 
-function selectDerechas(data: DayData, q: string, selectedStats: string[], game: string, includeEstimated: boolean) {
+type SideFilter = "ALL" | Side;
+
+function selectDerechas(data: DayData, q: string, selectedStats: string[], game: string, includeEstimated: boolean, sideFilter: SideFilter) {
   const qq = q.trim().toLowerCase();
   const onlyReal = data.summary.lines_real > 0 && !includeEstimated;
   const rows = data.picks.filter((p) =>
@@ -25,6 +27,7 @@ function selectDerechas(data: DayData, q: string, selectedStats: string[], game:
     (!qq || p.player.toLowerCase().includes(qq) || p.team.toLowerCase().includes(qq) || p.opp.toLowerCase().includes(qq)) &&
     (!onlyReal || p.line_source === "mercado") &&
     matchesStats(p.market, selectedStats) &&
+    (sideFilter === "ALL" || p.side === sideFilter) &&
     (game === "ALL" || [p.team, p.opp].sort().join("-") === game));
   const best = new Map<string, Pick>();
   for (const p of rows) {
@@ -38,7 +41,7 @@ function selectDerechas(data: DayData, q: string, selectedStats: string[], game:
   return [...best.values()].sort((a, b) => b.p_model - a.p_model || b.rank_score - a.rank_score);
 }
 
-function selectAllBoard(data: DayData, q: string, selectedStats: string[], game: string, includeEstimated: boolean) {
+function selectAllBoard(data: DayData, q: string, selectedStats: string[], game: string, includeEstimated: boolean, sideFilter: SideFilter) {
   const qq = q.trim().toLowerCase();
   const onlyReal = data.summary.lines_real > 0 && !includeEstimated;
   return data.picks
@@ -47,6 +50,7 @@ function selectAllBoard(data: DayData, q: string, selectedStats: string[], game:
       (!qq || p.player.toLowerCase().includes(qq) || p.team.toLowerCase().includes(qq) || p.opp.toLowerCase().includes(qq)) &&
       (!onlyReal || p.line_source === "mercado") &&
       matchesStats(p.market, selectedStats) &&
+      (sideFilter === "ALL" || p.side === sideFilter) &&
       (game === "ALL" || [p.team, p.opp].sort().join("-") === game))
     .sort((a, b) => b.p_model - a.p_model || b.rank_score - a.rank_score);
 }
@@ -114,9 +118,9 @@ function buildLiveSafeParlay(picks: ParlayPick[], targetLo = 2.0, targetHi = 3.0
 }
 
 function SafeParlayCard({
-  parlay, oddsMode, onOpenById,
+  parlay, oddsMode, onOpenLeg,
 }: {
-  parlay: SafeParlay | null; oddsMode: "am" | "dec"; onOpenById: (parentId: string) => void;
+  parlay: SafeParlay | null; oddsMode: "am" | "dec"; onOpenLeg: (parentId: string, line: number) => void;
 }) {
   if (!parlay || parlay.legs.length < 2) return null;
   return (
@@ -135,7 +139,7 @@ function SafeParlayCard({
       </div>
       <div className="flex flex-col gap-1.5">
         {parlay.legs.map((lg) => (
-          <button key={lg.id} onClick={() => onOpenById(lg.parent_id)}
+          <button key={lg.id} onClick={() => onOpenLeg(lg.parent_id, lg.line)}
             title={lg.top_risk ? `Riesgo: ${lg.top_risk}` : undefined}
             className="flex flex-wrap items-center gap-2.5 rounded-xl bg-navy-850/75 px-3.5 py-2.5 text-left text-sm transition hover:bg-navy-800">
             <TeamTag t={lg.team} />
@@ -191,12 +195,14 @@ function Combo({ picks, oddsMode, onOpen }: { picks: Pick[]; oddsMode: "am" | "d
 }
 
 export default function PicksView({ data, date, oddsMode, onOpen, status, onSearchReal, onOpenLines, onTomorrow }: {
-  data: DayData; date: string; oddsMode: "am" | "dec"; onOpen: (p: Pick, track?: TrackRow) => void;
+  data: DayData; date: string; oddsMode: "am" | "dec";
+  onOpen: (p: Pick, track?: TrackRow, opts?: { initialLine?: number; initialSide?: Side; fromParlay?: boolean }) => void;
   status: { lines_job?: any } | null; onSearchReal: () => void; onOpenLines: () => void; onTomorrow: () => void;
 }) {
   const [viewMode, setViewMode] = useState<ViewMode>("derechas");
   const [q, setQ] = useState("");
   const [selectedStats, setSelectedStats] = useState<string[]>([]);
+  const [sideFilter, setSideFilter] = useState<SideFilter>("ALL");
   const [game, setGame] = useState("ALL");
   const [includeEstimated, setIncludeEstimated] = useState(false);
   const [more, setMore] = useState(false);
@@ -211,8 +217,8 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
     setSelectedStats((prev) => (prev.includes(k) ? prev.filter((x) => x !== k) : [...prev, k]));
   };
 
-  const derechasList = useMemo(() => selectDerechas(data, q, selectedStats, game, includeEstimated), [data, q, selectedStats, game, includeEstimated]);
-  const allBoardList = useMemo(() => selectAllBoard(data, q, selectedStats, game, includeEstimated), [data, q, selectedStats, game, includeEstimated]);
+  const derechasList = useMemo(() => selectDerechas(data, q, selectedStats, game, includeEstimated, sideFilter), [data, q, selectedStats, game, includeEstimated, sideFilter]);
+  const allBoardList = useMemo(() => selectAllBoard(data, q, selectedStats, game, includeEstimated, sideFilter), [data, q, selectedStats, game, includeEstimated, sideFilter]);
   const parlayList = useMemo(
     () => selectParlay(data, q, selectedStats, game, includeEstimated, minOdds, maxOdds),
     [data, q, selectedStats, game, includeEstimated, minOdds, maxOdds],
@@ -226,17 +232,17 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
   const top = derechasList.filter((p) => p.tier !== "JUSTO");
   const rest = derechasList.filter((p) => p.tier === "JUSTO");
   const noReal = data.summary.lines_real === 0;
-  const hasFilters = q.trim() !== "" || selectedStats.length > 0 || game !== "ALL" || includeEstimated;
+  const hasFilters = q.trim() !== "" || selectedStats.length > 0 || sideFilter !== "ALL" || game !== "ALL" || includeEstimated;
   const availableStats = viewMode === "parlay" ? STATS.filter(([k]) => k !== "COMBO") : STATS;
 
   const open = (p: Pick) => onOpen(p, byId.get(p.id));
-  const openByParent = (parentId: string) => {
+  const openParlayLeg = (parentId: string, line: number) => {
     const found = data.picks.find((x) => x.id === parentId);
-    if (found) open(found);
+    if (found) onOpen(found, byId.get(`${parentId}-baja`), { initialLine: line, initialSide: "OVER", fromParlay: true });
   };
   const openParlay = (pp: ParlayPick) => {
     const found = data.picks.find((x) => x.id === pp.parent_id);
-    if (found) onOpen(found, byId.get(pp.id) ?? byId.get(`${pp.parent_id}-baja`));
+    if (found) onOpen(found, byId.get(pp.id) ?? byId.get(`${pp.parent_id}-baja`), { initialLine: pp.line, initialSide: "OVER", fromParlay: true });
   };
 
   return (
@@ -319,6 +325,20 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
                 <option value="ALL">Todos los partidos</option>
                 {data.games.map((g) => <option key={g.game_id} value={[g.home, g.away].sort().join("-")}>{g.away} @ {g.home}</option>)}
               </select>
+              {viewMode !== "parlay" && (
+                <div className="flex rounded-xl border border-white/[0.09] bg-navy-850/90 p-0.5 text-xs font-semibold">
+                  {([["ALL", "Todos"], ["OVER", "▲ Más de"], ["UNDER", "▼ Menos de"]] as [SideFilter, string][]).map(([k, lbl]) => (
+                    <button key={k} onClick={() => setSideFilter(k)}
+                      className={`rounded-lg px-2.5 py-1 transition ${
+                        sideFilter === k
+                          ? (k === "OVER" ? "bg-emerald-500/20 text-emerald-200" : k === "UNDER" ? "bg-violet-500/20 text-violet-200" : "bg-sky-500/20 text-sky-100")
+                          : "text-slate-400 hover:text-slate-200"
+                      }`}>
+                      {lbl}
+                    </button>
+                  ))}
+                </div>
+              )}
               {viewMode === "parlay" && (
                 <div className="flex items-center gap-1.5 rounded-xl border border-white/[0.09] bg-navy-850/90 px-3 py-1.5 text-xs text-slate-300">
                   <span>Cuota:</span>
@@ -340,7 +360,7 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
                 </button>
               )}
               {hasFilters && (
-                <button onClick={() => { setQ(""); setSelectedStats([]); setGame("ALL"); setIncludeEstimated(false); }}
+                <button onClick={() => { setQ(""); setSelectedStats([]); setSideFilter("ALL"); setGame("ALL"); setIncludeEstimated(false); }}
                   className="ml-auto text-xs font-medium text-slate-400 hover:text-white">
                   Limpiar filtros
                 </button>
@@ -415,7 +435,7 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
           {/* MODO 2: LÍNEAS BAJAS (1.30+) */}
           {viewMode === "parlay" && (
             <>
-              <SafeParlayCard parlay={safeParlay} oddsMode={oddsMode} onOpenById={openByParent} />
+              <SafeParlayCard parlay={safeParlay} oddsMode={oddsMode} onOpenLeg={openParlayLeg} />
               <div className="flex items-baseline gap-2 px-1">
                 <h2 className="text-lg font-bold text-white">Líneas bajas para Parlays</h2>
                 <span className="text-xs text-slate-400">{parlayList.length} · de mayor a menor probabilidad</span>

@@ -140,11 +140,13 @@ def load_calibration() -> dict:
 
 
 def apply_calibration(p: float, cal: dict) -> float:
-    """Mapea la probabilidad con lo observado; con pocos datos se mezcla con la original."""
+    """Mapea la probabilidad con lo observado, limitando el ajuste para evitar sobreajuste en extremos."""
     if not cal.get("active"):
         return p
     q = float(np.interp(p, cal["x"], cal["y"]))
-    w = cal["n"] / (cal["n"] + 3000)  # más resultados -> más confianza en la curva
+    # Limita el ajuste isotónico a ±4.5 puntos para evitar saltos extremos (ej. 71% -> 100% o 43% -> 33%)
+    q = min(min(0.95, p + 0.045), max(max(0.05, p - 0.045), q))
+    w = cal["n"] / (cal["n"] + 3000)
     return min(0.97, max(0.03, w * q + (1 - w) * p))
 
 

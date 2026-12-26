@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import type { DayData, Pick, Status } from "./types";
+import type { DayData, Pick, Side, Status } from "./types";
 import { api, hm, todayMx } from "./lib";
 import PicksView from "./components/PicksView";
 import PlayerPanel from "./components/PlayerPanel";
@@ -18,7 +18,7 @@ export default function App() {
   const [tab, setTab] = useState<(typeof TABS)[number][0]>("picks");
   const [oddsMode, setOddsMode] = useState<"am" | "dec">(() => (localStorage.getItem("odds") as "am" | "dec") || "am");
   const [showLines, setShowLines] = useState(false);
-  const [panel, setPanel] = useState<{ p: Pick; t?: TrackRow } | null>(null);
+  const [panel, setPanel] = useState<{ p: Pick; t?: TrackRow; initialLine?: number; initialSide?: Side; fromParlay?: boolean } | null>(null);
   const [menu, setMenu] = useState(false);
   const [help, setHelp] = useState(false);
 
@@ -120,13 +120,24 @@ export default function App() {
         )}
         {tab === "picks" && data && data.summary.games > 0 && (
           <PicksView data={data} date={date} oddsMode={oddsMode} status={status}
-            onOpen={(p, t) => setPanel({ p, t })} onOpenLines={() => setShowLines(true)}
+            onOpen={(p, t, opts) => setPanel({ p, t, ...opts })} onOpenLines={() => setShowLines(true)}
             onSearchReal={() => run(() => api(`/api/lines/auto?date=${date}`, { method: "POST" }))}
             onTomorrow={() => { const t = new Date(`${date}T12:00:00Z`); t.setUTCDate(t.getUTCDate() + 1); setDate(t.toISOString().slice(0, 10)); }} />
         )}
       </main>
 
-      {panel && data && <PlayerPanel pick={panel.p} track={panel.t} data={data} oddsMode={oddsMode} onClose={() => setPanel(null)} />}
+      {panel && data && (
+        <PlayerPanel
+          pick={panel.p}
+          track={panel.t}
+          data={data}
+          oddsMode={oddsMode}
+          initialLine={panel.initialLine}
+          initialSide={panel.initialSide}
+          fromParlay={panel.fromParlay}
+          onClose={() => setPanel(null)}
+        />
+      )}
       {showLines && data && status && <LinesManager date={date} data={data} status={status} onClose={() => setShowLines(false)} onChanged={load} />}
       {help && <Help onClose={() => setHelp(false)} />}
     </div>
