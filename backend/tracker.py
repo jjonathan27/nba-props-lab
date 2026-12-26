@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from . import storage
-from .common import iso_now, norm_name, season_for, team_tri, today_local
+from .common import cached_json, http_get, iso_now, norm_name, season_for, team_tri, today_local
 from .sources.espn import scoreboard
 from .sources.espn_history import SUMMARY, parse_summary
 
@@ -36,15 +36,18 @@ def select_top(picks: list[dict], n: int | None = None) -> list[dict]:
     return (df.head(n) if n else df).to_dict("records")
 
 
-def select_parlay_low(parlay_picks: list[dict] | None, n: int = 12) -> list[dict]:
-    """Top líneas bajas (1.30+) para seguimiento independiente."""
+def select_parlay_low(parlay_picks: list[dict] | None, n: int = 15) -> list[dict]:
+    """Top líneas bajas (1.30+) recomendadas para seguimiento independiente."""
     if not parlay_picks:
         return []
     df = pd.DataFrame(parlay_picks)
     df = df[(df["status"] != "OUT") & (df["risk"] != "ALTO")]
     if "parlay_score" not in df.columns:
         return []
-    df = df[(df["parlay_score"] >= 68.0) & (df["p_model"] >= 70.0)]
+    if "tier" in df.columns:
+        df = df[df["tier"].isin(["ÉLITE", "SÓLIDO"])]
+    else:
+        df = df[(df["parlay_score"] >= 65.0) & (df["p_model"] >= 72.0)]
     # Solo jornadas/mercados con respaldo real (alterna real o línea base de mercado)
     if "is_real_alt" in df.columns and "parent_line_source" in df.columns:
         df = df[df["is_real_alt"].fillna(False).astype(bool) | (df["parent_line_source"] == "mercado")]
@@ -52,7 +55,7 @@ def select_parlay_low(parlay_picks: list[dict] | None, n: int = 12) -> list[dict
         df = df[df["line_source"] == "mercado"]
     if df.empty:
         return []
-    df = df.sort_values(["parlay_score", "p_model"], ascending=False)
+    df = df.sort_values(["p_model", "parlay_score"], ascending=False)
     df = df.drop_duplicates(["player_id", "market"]).drop_duplicates("player_id")
     return df.head(n).to_dict("records")
 
@@ -214,7 +217,7 @@ def day_status(date_iso: str, mode: str | None = None) -> dict:
     pending = rows["result"].isna().any()
     games, boxes, errors = {}, {}, []
     saved = None
-    if pending:
+    if pending and d >= today_local():
         try:
             games = _games(d)
         except Exception as exc:  # noqa: BLE001
@@ -228,8 +231,7 @@ def day_status(date_iso: str, mode: str | None = None) -> dict:
         r["risks"] = json.loads(r["risks"] or "[]")
         r["state"], r["detail"] = ("final", "") if r["result"] else ("pre", "")
         if r["result"] is None:
-            g = games.get(r["team"])
-            if not g and d < today_local():
+            if d < today_local():
                 if saved is None:
                     saved = storage.query("SELECT * FROM player_games WHERE game_date = ?", (date_iso,))
                     if not saved.empty:
@@ -243,28 +245,35 @@ def day_status(date_iso: str, mode: str | None = None) -> dict:
                     r["state"] = "final"
                 elif not saved.empty and (saved["team"] == r["team"]).any():
                     r["result"], r["state"] = "VOID", "final"
-            if g:
-                r["detail"] = g["detail"]
-                r["state"] = {"pre": "pre", "in": "in", "post": "final"}.get(g["state"], "pre")
-                if g["state"] in ("in", "post"):
+            if r["result"] is None:
+                if not games and d < today_local():
                     try:
-                        if g["id"] not in boxes:
-                            boxes[g["id"]] = _box(g, d)
-                        b = boxes[g["id"]]
-                        me = b[b["norm"] == norm_name(r["player"])] if not b.empty else b
-                        if me.empty:
-                            if g["state"] == "post":
-                                r["result"] = "VOID"
-                        else:
-                            r["actual"] = float(me.iloc[0][STAT[r["market"]]])
-                            dec = _decide(r["side"], r["line"], r["actual"], g["state"] == "post")
-                            r["live_result"] = dec
-                            if g["state"] == "post":
-                                r["result"] = dec
+                        games = _games(d)
                     except Exception as exc:  # noqa: BLE001
-                        errors.append(f"box score {r['team']}: {exc}")
-                if r["result"]:
-                    updates.append((r["result"], r["actual"], iso_now(), date_iso, r["pick_id"]))
+                        errors.append(f"marcador ESPN: {exc}")
+                g = games.get(r["team"])
+                if g:
+                    r["detail"] = g["detail"]
+                    r["state"] = {"pre": "pre", "in": "in", "post": "final"}.get(g["state"], "pre")
+                    if g["state"] in ("in", "post"):
+                        try:
+                            if g["id"] not in boxes:
+                                boxes[g["id"]] = _box(g, d)
+                            b = boxes[g["id"]]
+                            me = b[b["norm"] == norm_name(r["player"])] if not b.empty else b
+                            if me.empty:
+                                if g["state"] == "post":
+                                    r["result"] = "VOID"
+                            else:
+                                r["actual"] = float(me.iloc[0][STAT[r["market"]]])
+                                dec = _decide(r["side"], r["line"], r["actual"], g["state"] == "post")
+                                r["live_result"] = dec
+                                if g["state"] == "post":
+                                    r["result"] = dec
+                        except Exception as exc:  # noqa: BLE001
+                            errors.append(f"box score {r['team']}: {exc}")
+            if r["result"]:
+                updates.append((r["result"], r["actual"], iso_now(), date_iso, r["pick_id"]))
         all_out.append(r)
     if updates:
         with storage.connect() as con:
@@ -325,12 +334,16 @@ def history(days: int = 30, mode: str | None = None) -> dict:
         df_all["mode"] = df_all["mode"].fillna("derecha")
 
     by_mode: dict[str, dict | None] = {}
+    pending_by_mode: dict[str, int] = {}
     for m in MODES:
         if df_all.empty:
             by_mode[m] = None
+            pending_by_mode[m] = 0
         else:
-            gm = df_all[(df_all["mode"] == m) & (df_all["result"].isin(["WIN", "LOSS", "PUSH"]))]
+            sub_m = df_all[df_all["mode"] == m]
+            gm = sub_m[sub_m["result"].isin(["WIN", "LOSS", "PUSH"])]
             by_mode[m] = _agg(gm) if not gm.empty else None
+            pending_by_mode[m] = int(sub_m["result"].isna().sum())
 
     df = df_all[df_all["mode"] == mode] if (not df_all.empty and mode in MODES) else df_all
     g = df[df["result"].isin(["WIN", "LOSS", "PUSH"])] if not df.empty else df
@@ -339,6 +352,7 @@ def history(days: int = 30, mode: str | None = None) -> dict:
         "mode": mode or "all",
         "overall": _agg(g) if not g.empty else None,
         "by_mode": by_mode,
+        "pending_by_mode": pending_by_mode,
         "by": {},
         "daily": [],
     }

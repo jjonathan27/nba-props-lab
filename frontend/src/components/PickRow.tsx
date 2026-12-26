@@ -139,6 +139,10 @@ export function ParlayPickRow({ p, n, track, oddsMode, onOpen }: {
           <span><b className="font-medium text-slate-200">{p.hit_season}</b> (temp.)</span>
           <span className="text-slate-600">·</span>
           <span>Seguridad <b className="font-medium text-slate-200">{p.parlay_score.toFixed(0)}/100</b></span>
+          <span className="text-slate-600">·</span>
+          <span className={`font-medium ${goodPay ? "text-emerald-300" : "text-slate-400"}`}>
+            {goodPay ? "Precio compensa" : "Precio ajustado"}
+          </span>
         </div>
       </div>
       <div className="flex shrink-0 flex-col items-end justify-center gap-1.5 px-5 py-4">
@@ -146,8 +150,8 @@ export function ParlayPickRow({ p, n, track, oddsMode, onOpen }: {
           {p.p_model.toFixed(0)}<span className="text-sm font-semibold text-slate-400">%</span>
         </div>
         <div className="font-mono text-xs font-semibold text-emerald-300">{fmtOdds(p.odds_dec, oddsMode)}</div>
-        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${goodPay ? "bg-emerald-400/15 text-emerald-200" : "bg-white/[0.06] text-slate-300"}`}>
-          {goodPay ? "Compensa" : "Ajustado"}
+        <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${tierCls(p.tier)}`}>
+          {TIER_TXT[p.tier]}
         </span>
       </div>
       {tb && <div className={`flex w-28 shrink-0 items-center justify-center px-2 text-center text-[11px] font-bold ${tb.c}`}>{tb.t}</div>}

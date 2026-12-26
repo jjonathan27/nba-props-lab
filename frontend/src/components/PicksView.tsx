@@ -74,10 +74,11 @@ function selectParlay(
     matchesStats(p.market, selectedStats) &&
     (game === "ALL" || [p.team, p.opp].sort().join("-") === game));
   const best = new Map<string, ParlayPick>();
+  const tierBoost = (x: ParlayPick) => (x.tier !== "JUSTO" ? 1 : 0);
   for (const p of rows) {
     const k = selectedStats.length === 0 ? String(p.player_id) : `${p.player_id}-${p.market}`;
     const cur = best.get(k);
-    if (!cur || p.p_model > cur.p_model || (p.p_model === cur.p_model && p.parlay_score > cur.parlay_score)) {
+    if (!cur || tierBoost(p) > tierBoost(cur) || (tierBoost(p) === tierBoost(cur) && (p.p_model > cur.p_model || (p.p_model === cur.p_model && p.parlay_score > cur.parlay_score)))) {
       best.set(k, p);
     }
   }
@@ -85,7 +86,7 @@ function selectParlay(
 }
 
 function buildLiveSafeParlay(picks: ParlayPick[], targetLo = 2.0, targetHi = 3.0): SafeParlay | null {
-  const eligible = picks.filter((x) => x.status === "ACTIVO" && x.risk !== "ALTO" && !x.irregular && x.parlay_score >= 60 && x.p_model >= 68);
+  const eligible = picks.filter((x) => x.tier !== "JUSTO" && x.status === "ACTIVO" && x.risk !== "ALTO" && !x.irregular && x.parlay_score >= 60 && x.p_model >= 68);
   if (eligible.length < 2) return null;
   const legs: ParlayPick[] = [];
   const used = new Set<string>();
@@ -206,6 +207,7 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
   const [game, setGame] = useState("ALL");
   const [includeEstimated, setIncludeEstimated] = useState(false);
   const [more, setMore] = useState(false);
+  const [moreParlay, setMoreParlay] = useState(false);
   const [minOdds, setMinOdds] = useState(data.parlay_config?.min_odds ?? 1.30);
   const [maxOdds, setMaxOdds] = useState(data.parlay_config?.max_odds ?? 1.75);
 
@@ -231,6 +233,8 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
 
   const top = derechasList.filter((p) => p.tier !== "JUSTO");
   const rest = derechasList.filter((p) => p.tier === "JUSTO");
+  const parlayTop = parlayList.filter((p) => p.tier !== "JUSTO");
+  const parlayRest = parlayList.filter((p) => p.tier === "JUSTO");
   const noReal = data.summary.lines_real === 0;
   const hasFilters = q.trim() !== "" || selectedStats.length > 0 || sideFilter !== "ALL" || game !== "ALL" || includeEstimated;
   const availableStats = viewMode === "parlay" ? STATS.filter(([k]) => k !== "COMBO") : STATS;
@@ -299,8 +303,8 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
           {/* Selector principal limpio */}
           <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/[0.08] bg-navy-900 p-1.5">
             {([
-              ["derechas", "Derechas", `${derechasList.length} opciones`],
-              ["parlay", "Líneas bajas (1.30+)", `${parlayList.length} opciones`],
+              ["derechas", "Derechas", `${top.length} recomendadas · ${derechasList.length} en tablero`],
+              ["parlay", "Líneas bajas (1.30+)", `${parlayTop.length} recomendadas · ${parlayList.length} en tablero`],
               ["all", "Todo el tablero", `${allBoardList.length} props`],
             ] as [ViewMode, string, string][]).map(([k, title, sub]) => (
               <button key={k} onClick={() => setViewMode(k)}
@@ -437,19 +441,34 @@ export default function PicksView({ data, date, oddsMode, onOpen, status, onSear
             <>
               <SafeParlayCard parlay={safeParlay} oddsMode={oddsMode} onOpenLeg={openParlayLeg} />
               <div className="flex items-baseline gap-2 px-1">
-                <h2 className="text-lg font-bold text-white">Líneas bajas para Parlays</h2>
-                <span className="text-xs text-slate-400">{parlayList.length} · de mayor a menor probabilidad</span>
+                <h2 className="text-lg font-bold text-white">Recomendadas para Parlay</h2>
+                <span className="text-xs text-slate-400">{parlayTop.length} · de mayor a menor probabilidad</span>
               </div>
-              {parlayList.length ? (
+              {parlayTop.length ? (
                 <div className="grid gap-3 xl:grid-cols-2">
-                  {parlayList.map((p, i) => (
+                  {parlayTop.map((p, i) => (
                     <ParlayPickRow key={p.id} p={p} n={i + 1} oddsMode={oddsMode} track={byId.get(p.id)} onOpen={openParlay} />
                   ))}
                 </div>
               ) : (
                 <div className="card p-8 text-center text-sm text-slate-400">
-                  No hay líneas bajas en el rango {minOdds.toFixed(2)}–{maxOdds.toFixed(2)} con estos filtros.
+                  No hay líneas bajas recomendadas en el rango {minOdds.toFixed(2)}–{maxOdds.toFixed(2)} con estos filtros.
                 </div>
+              )}
+
+              {parlayRest.length > 0 && (
+                <section className="flex flex-col gap-3">
+                  <button className="self-start px-1 text-sm font-semibold text-slate-300 transition hover:text-white" onClick={() => setMoreParlay(!moreParlay)}>
+                    {moreParlay ? "▾" : "▸"} Otras líneas bajas del tablero ({parlayRest.length})
+                  </button>
+                  {moreParlay && (
+                    <div className="grid gap-3 xl:grid-cols-2">
+                      {parlayRest.map((p) => (
+                        <ParlayPickRow key={p.id} p={p} oddsMode={oddsMode} track={byId.get(p.id)} onOpen={openParlay} />
+                      ))}
+                    </div>
+                  )}
+                </section>
               )}
             </>
           )}

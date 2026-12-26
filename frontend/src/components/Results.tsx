@@ -10,6 +10,7 @@ interface Hist {
   mode?: string;
   overall: Agg | null;
   by_mode?: Record<TrackMode, Agg | null>;
+  pending_by_mode?: Record<TrackMode, number>;
   by: Record<string, ({ key: string } & Agg)[]>;
   daily: ({ date: string; pending: number } & Agg)[];
 }
@@ -33,7 +34,15 @@ export default function Results({ today }: { today: string }) {
   useEffect(() => {
     api<Hist>(`/api/tracker/history?days=${days}&mode=${mode}`).then((h) => {
       setHist(h);
-      setSel((cur) => cur ?? (h.daily.find((d) => d.wins + d.losses > 0)?.date ?? today));
+      setSel((cur) => {
+        const hasRows = cur != null && h.daily.some((d) => d.date === cur && (d.wins + d.losses + d.pending) > 0);
+        if (hasRows) return cur;
+        return (
+          h.daily.find((d) => d.wins + d.losses > 0)?.date
+          ?? h.daily.find((d) => d.pending > 0)?.date
+          ?? today
+        );
+      });
     }).catch((e) => setErr((e as Error).message));
   }, [days, mode, today]);
 
@@ -44,9 +53,14 @@ export default function Results({ today }: { today: string }) {
     <div className="flex flex-col gap-4">
       {/* resumen separado por modo */}
       <div className="grid gap-3 md:grid-cols-2">
-        <ModeSummaryCard title="Derechas (líneas estándar)" agg={hist?.by_mode?.derecha ?? null} active={mode === "derecha"} onClick={() => setMode(mode === "derecha" ? "all" : "derecha")} tone="sky" />
-        <ModeSummaryCard title="Líneas bajas (1.30+ para Parlays)" agg={hist?.by_mode?.parlay_baja ?? null} active={mode === "parlay_baja"} onClick={() => setMode(mode === "parlay_baja" ? "all" : "parlay_baja")} tone="emerald" />
+        <ModeSummaryCard title="Derechas (líneas estándar)" agg={hist?.by_mode?.derecha ?? null} pending={hist?.pending_by_mode?.derecha ?? 0} active={mode === "derecha"} onClick={() => setMode(mode === "derecha" ? "all" : "derecha")} tone="sky" />
+        <ModeSummaryCard title="Líneas bajas (1.30+ para Parlays)" agg={hist?.by_mode?.parlay_baja ?? null} pending={hist?.pending_by_mode?.parlay_baja ?? 0} active={mode === "parlay_baja"} onClick={() => setMode(mode === "parlay_baja" ? "all" : "parlay_baja")} tone="emerald" />
       </div>
+      {mode === "parlay_baja" && (
+        <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/5 px-4 py-2 text-xs text-slate-300">
+          El seguimiento independiente de <b className="text-emerald-200">Líneas bajas (1.30+)</b> comenzó el 23 dic; las fechas anteriores solo guardaban Derechas.
+        </div>
+      )}
 
       <div className="card flex flex-wrap items-center gap-4 px-5 py-4">
         <div>
@@ -117,9 +131,9 @@ export default function Results({ today }: { today: string }) {
 }
 
 function ModeSummaryCard({
-  title, agg, active, onClick, tone,
+  title, agg, pending = 0, active, onClick, tone,
 }: {
-  title: string; agg: Agg | null; active: boolean; onClick: () => void; tone: "sky" | "emerald";
+  title: string; agg: Agg | null; pending?: number; active: boolean; onClick: () => void; tone: "sky" | "emerald";
 }) {
   const ring = active ? (tone === "emerald" ? "border-emerald-400 bg-emerald-500/10" : "border-sky-400 bg-sky-500/10") : "";
   return (
@@ -127,7 +141,8 @@ function ModeSummaryCard({
       <div className="min-w-0 flex-1">
         <div className="text-sm font-bold text-white">{title}</div>
         <div className="text-[11px] text-slate-400">
-          {agg ? `Esperado ${agg.expected ?? "—"}% · clic para filtrar` : "Sin picks calificados aún"}
+          {agg ? `Esperado ${agg.expected ?? "—"}%${pending > 0 ? ` · ${pending} por jugarse` : ""} · clic para filtrar`
+            : pending > 0 ? `${pending} por jugarse · clic para filtrar` : "Sin picks calificados aún"}
         </div>
       </div>
       {agg ? (

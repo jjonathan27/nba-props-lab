@@ -380,6 +380,7 @@ def test_lineas_bajas_130_y_parlay_score(day):
         assert p["market"] in {"PTS", "REB", "AST", "3PM"}
         assert 1.30 <= p["odds_dec"] <= 1.75
         assert 0 <= p["parlay_score"] <= 100
+        assert p["tier"] in ("ÉLITE", "SÓLIDO", "JUSTO")
         assert p["side"] == "OVER"
         assert "top_risk" in p and "implied" in p and "prob_edge_pts" in p
     assert any(p["is_real_alt"] for p in pps), "demo incluye alternas reales"
@@ -474,6 +475,20 @@ def test_tracker_modos_separados(monkeypatch):
     assert st_par["rows"] and all(r["mode"] == "parlay_baja" for r in st_par["rows"])
     h = tracker.history(3650, mode="all")
     assert "by_mode" in h and "derecha" in h["by_mode"] and "parlay_baja" in h["by_mode"]
+    assert "pending_by_mode" in h and h["pending_by_mode"]["parlay_baja"] > 0
+
+    # Verifica persistencia de calificación desde player_games (sin depender de ESPN)
+    past = tracker.storage.query("SELECT MAX(game_date) AS d FROM player_games WHERE game_date < ?", (D.isoformat(),))["d"].iloc[0]
+    pg_row = tracker.storage.query("SELECT * FROM player_games WHERE game_date = ? LIMIT 1", (past,)).iloc[0]
+    tracker.storage.execute(
+        "INSERT OR REPLACE INTO top_log (date, rank, pick_id, player_id, player, team, opp, market, market_label, side, line, line_source, odds_dec, p_model, conf, tier, risk, score, risks, consistent, mode, late, frozen) "
+        "VALUES (?, 1, 'test-grade-1', ?, ?, ?, ?, 'PTS', 'Puntos', 'OVER', 0.5, 'mercado', 1.35, 80.0, 80.0, 'SÓLIDO', 'BAJO', 80.0, '[]', 1, 'parlay_baja', 0, 0)",
+        (past, int(pg_row.player_id), str(pg_row.player_name), str(pg_row.team), str(pg_row.opp)),
+    )
+    tracker.day_status(past)
+    graded = tracker.storage.query("SELECT result, actual FROM top_log WHERE date = ? AND pick_id = 'test-grade-1'", (past,)).iloc[0]
+    assert graded["result"] in ("WIN", "LOSS", "PUSH")
+    assert graded["actual"] is not None
 
 
 def test_reglas_por_resultados(day):

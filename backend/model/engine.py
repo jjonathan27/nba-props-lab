@@ -641,29 +641,22 @@ def _find_parlay_low(
     status: str,
     p: ModelParams,
     prob_fn=None,
+    mkt_center: float | None = None,
+    role_ok: bool = True,
 ) -> dict | None:
-    """Encuentra el mejor escalón de línea baja (OVER) seguro en rango 1.30–1.75 decimal."""
+    """Encuentra el mejor escalón de línea baja (OVER) en rango 1.30–1.75 decimal."""
     candidates: list[dict] = []
     seen_real_lines: set[float] = set()
 
     def _eval_candidate(ln_f: float, dec: float, book: str, is_real_alt: bool) -> dict | None:
-        if ln_f < 0.5 or ln_f >= std_line - 0.01:
-            return None
-        win = vals > ln_f
-        n5, n10, nS = len(vals[:5]), len(vals[:10]), len(vals)
-        h5_r = float(win[:5].mean()) if n5 else 0.0
-        h10_r = float(win[:10].mean()) if n10 else 0.0
-        hS_r = float(win.mean()) if nS else 0.0
-        # Filtros estrictos de seguridad real para Parlays (no jugadores con 3/5 o 7/10)
-        if n5 >= 5 and h5_r < 0.80:
-            return None
-        if n10 >= 8 and h10_r < 0.80:
-            return None
-        if nS >= 8 and hS_r < 0.75:
-            return None
-        emp_p20 = float(np.percentile(vals, 20)) if nS >= 5 else sim_sum["p20"]
-        if sim_sum["p20"] < ln_f - 0.5 or emp_p20 < ln_f - 0.5:
-            return None
+        if is_real_alt:
+            if ln_f < 0.5 or ln_f > std_line + 0.01:
+                return None
+            if abs(ln_f - std_line) <= 0.01 and dec >= 1.72:
+                return None
+        else:
+            if ln_f < 0.5 or ln_f > std_line - 0.49:
+                return None
 
         if prob_fn is not None:
             p_real = float(prob_fn(ln_f))
@@ -674,11 +667,15 @@ def _find_parlay_low(
             emp = (float((w * (vals > ln_f)).sum()) + 2.0) / (float((w * (vals != ln_f)).sum()) + 4.0)
             p_real = _clip(p.w_dist * p_sim + (1.0 - p.w_dist) * emp + p_over_offset * 0.4, 0.05, 0.97)
 
-        if p_real < 0.72:
+        if p_real < 0.58:
             return None
-        p_imp = 1.0 / dec
-        if 100.0 * (p_real - p_imp) < -4.0:
-            return None
+
+        win = vals > ln_f
+        n5, n10, nS = len(vals[:5]), len(vals[:10]), len(vals)
+        h5_r = float(win[:5].mean()) if n5 else 0.0
+        h10_r = float(win[:10].mean()) if n10 else 0.0
+        hS_r = float(win.mean()) if nS else 0.0
+        emp_p20 = float(np.percentile(vals, 20)) if nS >= 5 else sim_sum["p20"]
 
         sc = _score_parlay_candidate(
             line=ln_f, odds_dec=dec, p_real=p_real, is_real_alt=is_real_alt,
@@ -687,35 +684,47 @@ def _find_parlay_low(
             spread_abs=spread_abs, foul_pct=foul_pct, b2b=b2b,
             long_road_trip=long_road_trip, altitude=altitude, status=status,
         )
+        l5_ok = (n5 < 5) or (h5_r >= 0.80) or (h5_r >= 0.60 and h10_r >= 0.80 and p_real >= 0.75)
+        l10_ok = (n10 < 8) or (h10_r >= 0.80) or (h10_r >= 0.70 and h5_r >= 0.80 and hS_r >= 0.72)
+        s_ok = (nS < 8) or (hS_r >= 0.70)
+        floor_ok = sim_sum["p20"] >= ln_f - 0.5 and emp_p20 >= ln_f - 1.0
+        rec_ok = bool(
+            role_ok
+            and p_real >= 0.72
+            and sc["prob_edge_pts"] >= -4.5
+            and l5_ok and l10_ok and s_ok and floor_ok
+            and sc["parlay_score"] >= 65.0
+        )
         return {
             "line": ln_f, "odds_dec": round(dec, 3), "book": book,
-            "is_real_alt": is_real_alt, "p_real": p_real, **sc,
+            "is_real_alt": is_real_alt, "p_real": p_real, "rec_ok": rec_ok, **sc,
         }
 
-    # A) Líneas alternas reales en prop_alt_lines
+    # A) Líneas alternas reales en prop_alt_lines / prop_lines
     if alt_rows is not None and not alt_rows.empty:
         valid = alt_rows[alt_rows["over_dec"].notna()]
         for ln, grp in valid.groupby("line"):
             ln_f = float(ln)
+            seen_real_lines.add(ln_f)
             best_row = grp.loc[grp["over_dec"].idxmax()]
             dec = float(best_row["over_dec"])
             if not (p.parlay_min_odds <= dec <= p.parlay_max_odds):
                 continue
             cand = _eval_candidate(ln_f, dec, str(best_row["book"]), True)
             if cand is not None:
-                seen_real_lines.add(ln_f)
                 candidates.append(cand)
 
-    # B) Escalones .5 estimados por debajo de std_line cuyo momio justo + vig caiga en [1.30, 1.75]
+    # B) Escalones .5 estimados desde la distribución del simulador centrada en el mercado
+    mc = mkt_center if (mkt_center is not None and mkt_center == mkt_center) else (raw_est if raw_est == raw_est else sim_sum["mean"])
+    draws_mkt = np.clip(draws + (mc - sim_sum["mean"]), 0.0, None)
     max_steps = int(min(12, math.floor(std_line)))
     for k in range(1, max_steps + 1):
         ln_f = round((std_line - k) * 2) / 2
         if ln_f < 0.5 or ln_f in seen_real_lines:
             continue
-        po_mkt, pu_mkt, _ = dist.probs(raw_est if raw_est == raw_est else sim_sum["mean"], sd_est, ln_f, discrete)
-        s_mkt = max(1e-9, po_mkt + pu_mkt)
-        po_mkt = po_mkt / s_mkt
-        imp_est = _clip(po_mkt + VIG / 2.0, 0.12, 0.92)
+        po_m, _, pp_m = sim.probs_from_draws(draws_mkt, ln_f)
+        po_mkt = po_m / max(1e-9, 1.0 - pp_m)
+        imp_est = _clip(po_mkt + 0.035, 0.12, 0.90)
         dec_est = round(1.0 / imp_est, 3)
         if not (p.parlay_min_odds <= dec_est <= p.parlay_max_odds):
             continue
@@ -725,8 +734,8 @@ def _find_parlay_low(
 
     if not candidates:
         return None
-    # Prefiere mayor seguridad/probabilidad real y alternas reales competitivas
-    candidates.sort(key=lambda x: (-x["parlay_score"], -x["p_real"], -int(x["is_real_alt"]), -x["prob_edge_pts"]))
+    # Prefiere candidatas recomendables, luego líneas reales recomendables y mayor seguridad/probabilidad
+    candidates.sort(key=lambda x: (-int(x["rec_ok"]), -int(x["is_real_alt"] and x["rec_ok"]), -x["parlay_score"], -x["p_real"], -x["prob_edge_pts"]))
     return candidates[0]
 
 
@@ -735,7 +744,8 @@ def _build_safe_parlay(parlay_picks: list[dict], p: ModelParams) -> dict | None:
     # También ajusta min_prob local de safe_parlay si hay suficientes patas de >=72%
     eligible = [
         x for x in parlay_picks
-        if x["status"] == "ACTIVO" and x["risk"] != "ALTO" and not x["irregular"]
+        if x.get("tier") in ("ÉLITE", "SÓLIDO")
+        and x["status"] == "ACTIVO" and x["risk"] != "ALTO" and not x["irregular"]
         and x["parlay_score"] >= p.parlay_min_score and x["p_model"] >= 72.0
     ]
     if len(eligible) < 2:
@@ -1336,11 +1346,18 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
             return journal.apply_calibration(p_pre_L, prob_cal)
 
         # ---- Busca el mejor escalón de línea baja (1.30–1.75) para Parlays
-        # Solo estadísticas simples ajustables + jugadores estables (no irregulares ni 3/5)
+        # Solo estadísticas simples ajustables; clasifica entre Recomendadas y resto del tablero
         parlay_alt = None
-        if (market in ("PTS", "REB", "AST", "3PM") and status in ("ACTIVO", "PROBABLE")
-                and gp >= 8 and min_s >= 24.0 and min_l5 >= 21.0 and min_cv <= 0.22):
+        if (market in ("PTS", "REB", "AST", "3PM") and status not in ("OUT", "DOUBTFUL")
+                and gp >= 5 and min_s >= 16.0):
             sd_est = dist.blended_sd(market, raw_est if raw_est == raw_est else proj, sd_emp, gp)
+            if cons_m:
+                mkt_center = cons_m["line"] + (cons_m["p_over"] - 0.5) * 2.0 * sd
+            elif line_source == "mercado":
+                mkt_center = line
+            else:
+                mkt_center = raw_est if raw_est == raw_est else sim_sum["mean"]
+            role_ok = (status in ("ACTIVO", "PROBABLE") and gp >= 6 and min_s >= 22.0 and min_l5 >= 19.0 and min_cv <= 0.24)
             cand_low = _find_parlay_low(
                 pid=int(pid), market=market, std_line=line, parent_line_source=line_source,
                 alt_rows=alt_sane, draws=draws, sim_sum=sim_sum, vals=vals,
@@ -1351,6 +1368,8 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                 b2b=base_ctx["b2b"], long_road_trip=base_ctx["long_road_trip"],
                 altitude=base_ctx["altitude"], status=status, p=p,
                 prob_fn=_over_prob_at_line,
+                mkt_center=mkt_center,
+                role_ok=role_ok,
             )
             if cand_low:
                 f_dec_low, f_am_low = sim.fair_odds_pair(cand_low["p_real"])
@@ -1366,6 +1385,7 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                     "prob_edge_pts": cand_low["prob_edge_pts"],
                     "parlay_score": cand_low["parlay_score"],
                     "is_real_alt": cand_low["is_real_alt"],
+                    "rec_ok": bool(cand_low["rec_ok"]),
                     "emp_p20": cand_low["emp_p20"],
                     "hit_l5": cand_low["h5"],
                     "hit_l10": cand_low["h10"],
@@ -1683,7 +1703,12 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                              "Consenso limpio difiere", "Línea sospechosa", "Mal historial")
                 p_low_risks = [r for r in risks if not r["label"].startswith(_std_only)]
                 top_risk = p_low_risks[0]["label"] if p_low_risks else "Sin riesgos mayores"
-                low_tier = "ÉLITE" if parlay_alt["parlay_score"] >= 80 else ("SÓLIDO" if parlay_alt["parlay_score"] >= 68 else "JUSTO")
+                if level == "ALTO" or not parlay_alt.get("rec_ok") or (irregular and not floor_pick):
+                    low_tier = "JUSTO"
+                elif parlay_alt["parlay_score"] >= 76.0 and parlay_alt["p_model"] >= 76.0 and level == "BAJO":
+                    low_tier = "ÉLITE"
+                else:
+                    low_tier = "SÓLIDO"
                 p_rows.append({
                     "id": f"{pid}-{market}-over-baja",
                     "parent_id": pick_obj["id"],

@@ -91,7 +91,10 @@ export default function PlayerPanel({
   const verdict = useMemo(() => {
     const pPct = Math.round(100 * prob);
     const minTxt = fmtOdds(minDec, oddsMode);
-    if (over && prob >= 0.72 && h5Pct >= 80 && h10Pct >= 80 && hSPct >= 75 && pick.risk !== "ALTO") {
+    const l5Ok = h5.n < 5 || h5Pct >= 80 || (h5Pct >= 60 && h10Pct >= 80 && prob >= 0.75);
+    const l10Ok = h10.n < 8 || h10Pct >= 80 || (h10Pct >= 70 && h5Pct >= 80 && hSPct >= 72);
+    const sOk = hS.n < 8 || hSPct >= 70;
+    if (over && prob >= 0.72 && l5Ok && l10Ok && sOk && pick.sim_p20 >= line - 0.5 && pick.risk !== "ALTO") {
       return {
         tone: "border-emerald-400/40 bg-emerald-500/10 text-emerald-100",
         title: "✓ Sí sigue siendo recomendable para Parlay",
