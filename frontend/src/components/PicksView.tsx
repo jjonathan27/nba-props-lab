@@ -29,16 +29,34 @@ function selectDerechas(data: DayData, q: string, selectedStats: string[], game:
     matchesStats(p.market, selectedStats) &&
     (sideFilter === "ALL" || p.side === sideFilter) &&
     (game === "ALL" || [p.team, p.opp].sort().join("-") === game));
-  const best = new Map<string, Pick>();
+  const bestByMarket = new Map<string, Pick>();
+  const tierBoost = (x: Pick) => (x.tier !== "JUSTO" ? 1 : 0);
   for (const p of rows) {
-    const k = selectedStats.length === 0 ? String(p.player_id) : `${p.player_id}-${p.market}`;
-    const cur = best.get(k);
-    const tierBoost = (x: Pick) => (x.tier !== "JUSTO" ? 1 : 0);
+    const k = `${p.player_id}-${p.market}`;
+    const cur = bestByMarket.get(k);
     if (!cur || tierBoost(p) > tierBoost(cur) || (tierBoost(p) === tierBoost(cur) && (p.p_model > cur.p_model || (p.p_model === cur.p_model && p.rank_score > cur.rank_score)))) {
-      best.set(k, p);
+      bestByMarket.set(k, p);
     }
   }
-  return [...best.values()].sort((a, b) => b.p_model - a.p_model || b.rank_score - a.rank_score);
+  const deduped = [...bestByMarket.values()];
+  const recommended = deduped.filter((p) => p.tier !== "JUSTO");
+  const recPlayers = new Set(recommended.map((p) => p.player_id));
+  const restRaw = deduped.filter((p) => p.tier === "JUSTO");
+  let rest: Pick[];
+  if (selectedStats.length > 0) {
+    rest = restRaw;
+  } else {
+    const bestRest = new Map<number, Pick>();
+    for (const p of restRaw) {
+      if (recPlayers.has(p.player_id)) continue;
+      const cur = bestRest.get(p.player_id);
+      if (!cur || p.p_model > cur.p_model || (p.p_model === cur.p_model && p.rank_score > cur.rank_score)) {
+        bestRest.set(p.player_id, p);
+      }
+    }
+    rest = [...bestRest.values()];
+  }
+  return [...recommended, ...rest].sort((a, b) => b.p_model - a.p_model || b.rank_score - a.rank_score);
 }
 
 function selectAllBoard(data: DayData, q: string, selectedStats: string[], game: string, includeEstimated: boolean, sideFilter: SideFilter) {
@@ -73,16 +91,34 @@ function selectParlay(
     (!onlyReal || p.is_real_alt || p.parent_line_source === "mercado") &&
     matchesStats(p.market, selectedStats) &&
     (game === "ALL" || [p.team, p.opp].sort().join("-") === game));
-  const best = new Map<string, ParlayPick>();
+  const bestByMarket = new Map<string, ParlayPick>();
   const tierBoost = (x: ParlayPick) => (x.tier !== "JUSTO" ? 1 : 0);
   for (const p of rows) {
-    const k = selectedStats.length === 0 ? String(p.player_id) : `${p.player_id}-${p.market}`;
-    const cur = best.get(k);
+    const k = `${p.player_id}-${p.market}`;
+    const cur = bestByMarket.get(k);
     if (!cur || tierBoost(p) > tierBoost(cur) || (tierBoost(p) === tierBoost(cur) && (p.p_model > cur.p_model || (p.p_model === cur.p_model && p.parlay_score > cur.parlay_score)))) {
-      best.set(k, p);
+      bestByMarket.set(k, p);
     }
   }
-  return [...best.values()].sort((a, b) => b.p_model - a.p_model || b.parlay_score - a.parlay_score);
+  const deduped = [...bestByMarket.values()];
+  const recommended = deduped.filter((p) => p.tier !== "JUSTO");
+  const recPlayers = new Set(recommended.map((p) => p.player_id));
+  const restRaw = deduped.filter((p) => p.tier === "JUSTO");
+  let rest: ParlayPick[];
+  if (selectedStats.length > 0) {
+    rest = restRaw;
+  } else {
+    const bestRest = new Map<number, ParlayPick>();
+    for (const p of restRaw) {
+      if (recPlayers.has(p.player_id)) continue;
+      const cur = bestRest.get(p.player_id);
+      if (!cur || p.p_model > cur.p_model || (p.p_model === cur.p_model && p.parlay_score > cur.parlay_score)) {
+        bestRest.set(p.player_id, p);
+      }
+    }
+    rest = [...bestRest.values()];
+  }
+  return [...recommended, ...rest].sort((a, b) => b.p_model - a.p_model || b.parlay_score - a.parlay_score);
 }
 
 function buildLiveSafeParlay(picks: ParlayPick[], targetLo = 2.0, targetHi = 3.0): SafeParlay | null {

@@ -194,7 +194,7 @@ def test_seguimiento_18_picks(monkeypatch):
     tracker.snapshot(D.isoformat(), picks)
     st = tracker.day_status.__wrapped__ if hasattr(tracker.day_status, "__wrapped__") else None
     rows = tracker.storage.query("SELECT * FROM top_log WHERE date = ?", (D.isoformat(),))
-    assert len(rows) > 0 and rows["player_id"].is_unique
+    assert len(rows) > 0 and rows["pick_id"].is_unique and not rows.duplicated(["player_id", "market"]).any()
     assert set(rows["risk"]) <= {"BAJO", "MEDIO"} and set(rows["tier"]) <= {"ÉLITE", "SÓLIDO"}
     # partido terminado: el jugador #1 hizo 0 de su estadística
     r0 = rows.sort_values("rank").iloc[0]
@@ -489,6 +489,22 @@ def test_tracker_modos_separados(monkeypatch):
     graded = tracker.storage.query("SELECT result, actual FROM top_log WHERE date = ? AND pick_id = 'test-grade-1'", (past,)).iloc[0]
     assert graded["result"] in ("WIN", "LOSS", "PUSH")
     assert graded["actual"] is not None
+
+    # Múltiples props recomendadas del mismo jugador en distintos mercados se conservan
+    dup_der = [
+        {"id": "999-PTS-OVER", "player_id": 999, "market": "PTS", "status": "ACTIVO", "risk": "BAJO",
+         "tier": "SÓLIDO", "line_source": "mercado", "rank_score": 80.0, "conf": 75.0},
+        {"id": "999-REB-OVER", "player_id": 999, "market": "REB", "status": "ACTIVO", "risk": "BAJO",
+         "tier": "SÓLIDO", "line_source": "mercado", "rank_score": 78.0, "conf": 73.0},
+    ]
+    assert len(tracker.select_top(dup_der)) == 2
+    dup_par = [
+        {"id": "999-PTS-over-baja", "player_id": 999, "market": "PTS", "status": "ACTIVO", "risk": "BAJO",
+         "tier": "ÉLITE", "is_real_alt": False, "parent_line_source": "mercado", "parlay_score": 82.0, "p_model": 80.0},
+        {"id": "999-REB-over-baja", "player_id": 999, "market": "REB", "status": "ACTIVO", "risk": "BAJO",
+         "tier": "SÓLIDO", "is_real_alt": False, "parent_line_source": "mercado", "parlay_score": 76.0, "p_model": 77.0},
+    ]
+    assert len(tracker.select_parlay_low(dup_par)) == 2
 
 
 def test_reglas_por_resultados(day):

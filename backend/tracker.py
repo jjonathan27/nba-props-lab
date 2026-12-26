@@ -32,11 +32,11 @@ def select_top(picks: list[dict], n: int | None = None) -> list[dict]:
     if "rank_score" not in df.columns:
         df["rank_score"] = df["conf"]
     df = df.sort_values(["rank_score", "conf"], ascending=False)
-    df = df.drop_duplicates(["player_id", "market"]).drop_duplicates("player_id")
+    df = df.drop_duplicates(["player_id", "market"])
     return (df.head(n) if n else df).to_dict("records")
 
 
-def select_parlay_low(parlay_picks: list[dict] | None, n: int = 15) -> list[dict]:
+def select_parlay_low(parlay_picks: list[dict] | None, n: int = 25) -> list[dict]:
     """Top líneas bajas (1.30+) recomendadas para seguimiento independiente."""
     if not parlay_picks:
         return []
@@ -56,7 +56,7 @@ def select_parlay_low(parlay_picks: list[dict] | None, n: int = 15) -> list[dict
     if df.empty:
         return []
     df = df.sort_values(["p_model", "parlay_score"], ascending=False)
-    df = df.drop_duplicates(["player_id", "market"]).drop_duplicates("player_id")
+    df = df.drop_duplicates(["player_id", "market"])
     return df.head(n).to_dict("records")
 
 
