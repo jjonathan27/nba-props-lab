@@ -572,3 +572,41 @@ def test_riesgo_masivo_paliza_y_bloqueo_cuota_108():
         all_real_over={4.5: (1.08, "fanduel"), 5.5: (1.20, "fanduel")},
     )
     assert cand is None
+
+
+def test_espn_pausa_y_respaldo_sgo(monkeypatch):
+    """Con SGO_API_KEY o ESPN en pausa, no satura ESPN y califica hoy con SGO."""
+    from backend import common, ingest, storage, tracker
+    from backend.sources import odds_providers as op
+
+    monkeypatch.setattr(ingest, "key", lambda k: "x" if k == "SGO_API_KEY" else "")
+    d = date(2030, 1, 2)
+    assert ingest.lines_due(d)["espn"] is False
+
+    monkeypatch.setattr(ingest, "key", lambda k: "")
+    monkeypatch.setattr(ingest, "is_host_paused", lambda h: h == "site.api.espn.com")
+    assert ingest.lines_due(d)["espn"] is False
+
+    # Respaldo SGO para calificar el día actual cuando ESPN está en pausa
+    today = common.today_local()
+    t_iso = today.isoformat()
+    storage.execute("DELETE FROM top_log WHERE date = ?", (t_iso,))
+    storage.execute(
+        "INSERT OR REPLACE INTO schedule VALUES ('T_SGO', ?, ?, 'HOU', 'OKC', 3, 'Final', '2000-01-01T00:00:00Z')",
+        (t_iso, season_for(today)),
+    )
+    storage.execute(
+        "INSERT OR REPLACE INTO top_log (date, rank, pick_id, player_id, player, team, opp, market, market_label, side, line, line_source, odds_dec, p_model, conf, tier, risk, score, risks, consistent, mode, late, frozen) "
+        "VALUES (?, 1, 'sgo-fb-1', 123, 'Demo Star', 'HOU', 'OKC', 'PTS', 'Puntos', 'OVER', 15.5, 'mercado', 1.85, 65.0, 65.0, 'SÓLIDO', 'BAJO', 65.0, '[]', 1, 'derecha', 0, 0)",
+        (t_iso,),
+    )
+    monkeypatch.setattr(tracker, "is_host_paused", lambda h: True)
+    monkeypatch.setattr(tracker, "key", lambda k: "x" if k == "SGO_API_KEY" else "")
+    monkeypatch.setattr(tracker, "cached_json", lambda k, fn, age: fn())
+    monkeypatch.setattr(op, "fetch_sgo_results", lambda a, b: [{
+        "id": "E1", "home": "HOU", "away": "OKC", "starts": "2000-01-01T00:00:00Z",
+        "players": [{"name": "Demo Star", "team": "HOU", "pts": 22.0, "reb": 5.0, "ast": 4.0, "fg3m": 2.0}],
+    }])
+    res = tracker.day_status(t_iso)
+    assert res["rows"][0]["result"] == "WIN"
+    assert res["rows"][0]["actual"] == 22.0

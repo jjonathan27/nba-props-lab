@@ -9,7 +9,9 @@ import numpy as np
 import pandas as pd
 
 from . import storage
-from .common import cached_json, http_get, iso_now, norm_name, season_for, team_tri, today_local
+from .common import cached_json, http_get, is_host_paused, iso_now, norm_name, season_for, team_tri, today_local
+from .config import key
+from .sources import odds_providers as op
 from .sources.espn import scoreboard
 from .sources.espn_history import SUMMARY, parse_summary
 
@@ -219,11 +221,31 @@ def day_status(date_iso: str, mode: str | None = None) -> dict:
     pending = rows["result"].isna().any()
     games, boxes, errors = {}, {}, []
     saved = None
+    sgo_pg = None
+    finished_sgo_teams: set = set()
     if pending and d >= today_local():
-        try:
-            games = _games(d)
-        except Exception as exc:  # noqa: BLE001
-            errors.append(f"marcador ESPN: {exc}")
+        if not is_host_paused("site.api.espn.com"):
+            try:
+                games = _games(d)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"marcador ESPN: {exc}")
+        if not games and d == today_local() and key("SGO_API_KEY") and storage.started_teams(date_iso):
+            try:
+                sgo_evs = cached_json(f"sgo_live_res_{date_iso}", lambda: op.fetch_sgo_results(d, d), 900)
+                sgo_rows = []
+                for ev in sgo_evs or []:
+                    finished_sgo_teams |= {ev.get("home"), ev.get("away")}
+                    for pl in ev.get("players") or []:
+                        pts, reb, ast = float(pl.get("pts", 0)), float(pl.get("reb", 0)), float(pl.get("ast", 0))
+                        sgo_rows.append({
+                            "norm": norm_name(pl.get("name", "")),
+                            "team": pl.get("team"),
+                            "pts": pts, "reb": reb, "ast": ast, "fg3m": float(pl.get("fg3m", 0)),
+                            "pra": pts + reb + ast, "pr": pts + reb, "pa": pts + ast, "ra": reb + ast,
+                        })
+                sgo_pg = pd.DataFrame(sgo_rows) if sgo_rows else pd.DataFrame()
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"resultados SGO: {exc}")
     all_out, updates = [], []
     for r in rows.to_dict("records"):
         for k in ("result", "actual", "parlay_score"):
@@ -247,8 +269,16 @@ def day_status(date_iso: str, mode: str | None = None) -> dict:
                     r["state"] = "final"
                 elif not saved.empty and (saved["team"] == r["team"]).any():
                     r["result"], r["state"] = "VOID", "final"
+            if r["result"] is None and r["team"] in finished_sgo_teams and sgo_pg is not None:
+                me_s = sgo_pg[sgo_pg["norm"] == norm_name(r["player"])] if not sgo_pg.empty else sgo_pg
+                if not me_s.empty:
+                    r["actual"] = float(me_s.iloc[0][STAT[r["market"]]])
+                    r["result"] = _decide(r["side"], r["line"], r["actual"], True)
+                    r["state"] = "final"
+                else:
+                    r["result"], r["state"] = "VOID", "final"
             if r["result"] is None:
-                if not games and d < today_local():
+                if not games and d < today_local() and not is_host_paused("site.api.espn.com"):
                     try:
                         games = _games(d)
                     except Exception as exc:  # noqa: BLE001

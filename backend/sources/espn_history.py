@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-from ..common import cached_json, http_get, season_for, team_tri
+from ..common import SourceBlocked, cached_json, http_get, season_for, team_tri
 
 SCOREBOARD = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary"
@@ -52,12 +52,14 @@ def _all_final(data: dict) -> bool:
     return True
 
 
-def fetch_schedule(season: str, today: date, progress=None) -> pd.DataFrame:
+def fetch_schedule(season: str, today: date, progress=None, since: date | None = None) -> pd.DataFrame:
     start, end = _season_bounds(season)
+    if since is not None and since > start:
+        start = since
     end = min(end, today + timedelta(days=7))
-    days = [start + timedelta(days=i) for i in range((end - start).days + 1)]
+    days = [start + timedelta(days=i) for i in range(max(0, (end - start).days + 1))]
     results, failed, done = [], [], 0
-    with ThreadPoolExecutor(max_workers=3) as ex:
+    with ThreadPoolExecutor(max_workers=2) as ex:
         futs = {ex.submit(_day, d, today): d for d in days}
         for f in as_completed(futs):
             done += 1
@@ -68,7 +70,10 @@ def fetch_schedule(season: str, today: date, progress=None) -> pd.DataFrame:
             except Exception as exc:  # noqa: BLE001
                 failed.append((futs[f], exc))
     still = []
-    for d, _ in failed:  # segundo intento, uno por uno y con calma
+    for d, prev_exc in failed:  # segundo intento, uno por uno (sin insistir si está bloqueado)
+        if isinstance(prev_exc, SourceBlocked):
+            still.append((d, prev_exc))
+            continue
         try:
             time.sleep(0.5)
             results.append(_day(d, today))

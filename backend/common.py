@@ -122,6 +122,11 @@ class SourceBlocked(RuntimeError):
     """El sitio rechazó la conexión (403/429): se respeta y se espera antes de volver a pedir."""
 
 
+def is_host_paused(host: str) -> bool:
+    """Indica si un host está en periodo de enfriamiento tras un 403/429."""
+    return _pause_until.get(host, 0) > time.time()
+
+
 def http_get(url: str, *, params: dict | None = None, headers: dict | None = None,
              timeout: int = 30, retries: int = 2, as_json: bool = True):
     host = url.split("/")[2] if "//" in url else url
@@ -132,9 +137,9 @@ def http_get(url: str, *, params: dict | None = None, headers: dict | None = Non
     for attempt in range(retries + 1):
         try:
             r = _session.get(url, params=params, headers=headers, timeout=timeout)
-            if r.status_code in (403, 429) and "espn.com" in host:  # bloqueo de ESPN: no insistir
-                _pause_until[host] = time.time() + 30 * 60
-                raise SourceBlocked(f"{host} rechazó la conexión ({r.status_code}); se reintenta en 30 min")
+            if r.status_code in (403, 429) and "espn.com" in host:  # bloqueo de ESPN: enfriar 2 h
+                _pause_until[host] = time.time() + 120 * 60
+                raise SourceBlocked(f"{host} rechazó la conexión ({r.status_code}); se reintenta en 2 h")
             r.raise_for_status()
             return r.json() if as_json else r
         except SourceBlocked:

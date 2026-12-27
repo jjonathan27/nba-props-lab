@@ -10,7 +10,7 @@ import pandas as pd
 from . import storage
 from datetime import datetime, timedelta
 
-from .common import TZ, iso_now, norm_name, previous_season, season_for, today_local
+from .common import TZ, SourceBlocked, is_host_paused, iso_now, norm_name, previous_season, season_for, today_local
 from .config import ESPN_PROPS_ENABLED, MARKETS, PARAMS, key
 from .sources import espn, espn_history, injury_pdf, nba, referees
 from .sources import odds_providers as op
@@ -60,6 +60,14 @@ def refresh_schedule_near() -> int:
     if storage.get_meta("history_source") == "nba":
         return 0  # con stats.nba.com la agenda viene completa de cdn.nba.com
     D = today_local()
+    if is_host_paused("site.api.espn.com") and key("SGO_API_KEY"):
+        n = 0
+        for d in (D, D + timedelta(days=1)):
+            try:
+                n += _schedule_from_sgo(d, SourceBlocked("site.api.espn.com en pausa temporal"))
+            except Exception:  # noqa: BLE001
+                pass
+        return n
     try:
         df = espn_history.refresh_near(D)
     except Exception as exc:  # noqa: BLE001
@@ -227,16 +235,28 @@ def _history_espn(current: str, prev: str, include_previous: bool, out: dict) ->
         seasons.insert(0, prev)
     today = today_local()
     for season in seasons:
+        saved_n = int(storage.query("SELECT COUNT(DISTINCT game_id) AS n FROM team_games WHERE season = ?", (season,))["n"].iloc[0])
+        if season != current and saved_n >= 1200:
+            storage.set_meta(f"season_done_{season}", True)
+            continue
+        since = None
+        if season == current and saved_n >= 50:
+            last_gd = storage.query("SELECT MAX(game_date) AS m FROM team_games WHERE season = ?", (season,))["m"].iloc[0]
+            if last_gd:
+                since = date.fromisoformat(last_gd) - timedelta(days=2)
+        if is_host_paused("site.api.espn.com") and key("SGO_API_KEY"):
+            log("ESPN en pausa temporal (403); completando historial reciente con SportsGameOdds…")
+            continue
         log(f"Agenda {season} (ESPN)…")
         try:
-            sched = espn_history.fetch_schedule(season, today, progress=log)
+            sched = espn_history.fetch_schedule(season, today, progress=log, since=since)
         except Exception as exc:  # noqa: BLE001
             out["errors"].append(f"agenda ESPN {season}: {exc}")
             continue
         storage.upsert_df("schedule", sched)
         out["schedule_games"] += len(sched)
         bad = getattr(espn_history.fetch_schedule, "errors", [])
-        if bad:
+        if bad and not (key("SGO_API_KEY") and all(isinstance(exc, SourceBlocked) for _, exc in bad)):
             out["errors"].append(f"agenda {season}: {len(bad)} días sin descargar "
                                  f"({type(bad[0][1]).__name__}: {str(bad[0][1])[:120]})")
         have = set(storage.query("SELECT DISTINCT game_id FROM team_games")["game_id"])
@@ -250,7 +270,7 @@ def _history_espn(current: str, prev: str, include_previous: bool, out: dict) ->
         out["seasons"][season] = {"via": "espn", "games": ok, "errors": err}
         if err:
             out["errors"].append(f"{err} box scores de {season} fallaron (se reintentan la próxima vez)")
-        if season != current and ok > 500 and err == 0:
+        if season != current and (saved_n + ok) > 500 and len(todo) == ok and err == 0:
             storage.set_meta(f"season_done_{season}", True)
 
 
@@ -289,13 +309,14 @@ def refresh_day(d: date) -> dict:
     storage.init_db()
     out = {"date": d.isoformat(), "game_lines": 0, "injuries": 0, "referees": 0, "injury_source": None, "errors": []}
     started = storage.started_teams(d.isoformat())  # partidos ya empezados: datos congelados
-    try:
-        gl = espn.fetch_game_lines(d)
-        if started and not gl.empty:
-            gl = gl[~(gl["home"].isin(started) | gl["away"].isin(started))]
-        out["game_lines"] = storage.upsert_df("game_lines", gl)
-    except Exception as exc:  # noqa: BLE001
-        out["errors"].append(f"líneas de partido ESPN: {exc}")
+    if not is_host_paused("site.api.espn.com"):
+        try:
+            gl = espn.fetch_game_lines(d)
+            if started and not gl.empty:
+                gl = gl[~(gl["home"].isin(started) | gl["away"].isin(started))]
+            out["game_lines"] = storage.upsert_df("game_lines", gl)
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"líneas de partido ESPN: {exc}")
 
     # Respaldo SportsGameOdds para spread/total si ESPN falló o faltan partidos por iniciar
     if key("SGO_API_KEY") and d >= today_local():
@@ -325,7 +346,7 @@ def refresh_day(d: date) -> dict:
             storage.set_meta(f"injury_pdf_{d.isoformat()}", url)
     except Exception as exc:  # noqa: BLE001
         out["errors"].append(f"PDF oficial: {exc}")
-    if d >= today_local():
+    if d >= today_local() and not is_host_paused("site.api.espn.com"):
         try:
             es = espn.fetch_injuries(d)
             if not es.empty:
@@ -370,8 +391,10 @@ def lines_due(d: date) -> dict:
     espn_st = storage.get_meta(f"espn_state_{iso}") or {}
     sgo_st = storage.get_meta(f"sgo_state_{iso}") or {}
     sgo_wait = 45 if (sgo_st.get("n", 0) == 0 and sgo_st.get("zeros", 0) < 4) else 120
-    return {"espn": ESPN_PROPS_ENABLED and _age_min(espn_st.get("at")) >= 60,
-            "sgo": bool(key("SGO_API_KEY")) and _age_min(sgo_st.get("at")) >= sgo_wait}
+    has_sgo = bool(key("SGO_API_KEY"))
+    espn_ok = ESPN_PROPS_ENABLED and not has_sgo and not is_host_paused("site.api.espn.com")
+    return {"espn": espn_ok and _age_min(espn_st.get("at")) >= 60,
+            "sgo": has_sgo and _age_min(sgo_st.get("at")) >= sgo_wait}
 
 
 def auto_real_lines(d: date, force: bool = False) -> dict:
@@ -386,7 +409,7 @@ def auto_real_lines(d: date, force: bool = False) -> dict:
     iso = d.isoformat()
     due = lines_due(d)
     out = {"espn": 0, "sgo": 0, "errors": [], "at": iso_now()}
-    if force or due["espn"]:
+    if not key("SGO_API_KEY") and not is_host_paused("site.api.espn.com") and (force or due["espn"]):
         try:
             df = espn.fetch_props(d)
             out["espn"] = storage.save_prop_lines(df) if not df.empty else 0
