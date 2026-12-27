@@ -48,8 +48,10 @@ def select_parlay_low(parlay_picks: list[dict] | None, n: int = 25) -> list[dict
         df = df[df["tier"].isin(["ÉLITE", "SÓLIDO"])]
     else:
         df = df[(df["parlay_score"] >= 65.0) & (df["p_model"] >= 72.0)]
-    # Solo jornadas/mercados con respaldo real (alterna real o línea base de mercado)
-    if "is_real_alt" in df.columns and "parent_line_source" in df.columns:
+    # Cuando hay alternas reales en la jornada, solo guarda líneas reales de casas
+    if "is_real_alt" in df.columns and df["is_real_alt"].fillna(False).astype(bool).any():
+        df = df[df["is_real_alt"].fillna(False).astype(bool)]
+    elif "is_real_alt" in df.columns and "parent_line_source" in df.columns:
         df = df[df["is_real_alt"].fillna(False).astype(bool) | (df["parent_line_source"] == "mercado")]
     elif "line_source" in df.columns:
         df = df[df["line_source"] == "mercado"]

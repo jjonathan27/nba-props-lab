@@ -240,8 +240,8 @@ def save_prop_lines(df: pd.DataFrame) -> int:
                    .drop_duplicates(["date", "player_norm", "market", "book", "source"], keep="first")
                    .drop(columns=["_bal"]))
     n = upsert_df("prop_lines", main_df)
-    hist = df[["date", "player_norm", "market", "line", "over_dec", "under_dec",
-               "book", "source", "fetched_at"]]
+    hist = main_df[["date", "player_norm", "market", "line", "over_dec", "under_dec",
+                    "book", "source", "fetched_at"]]
     with connect() as con:
         hist.to_sql("prop_lines_history", con, if_exists="append", index=False)
     return n

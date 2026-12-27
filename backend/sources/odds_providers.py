@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 
+import numpy as np
 import pandas as pd
 
 from .. import storage
@@ -54,9 +55,90 @@ def sgo_events_count(d: date) -> int:
     return int(df.iloc[0]["n"]) if not df.empty else 0
 
 
-def fetch_sgo(d: date, markets: list[str], games: list[tuple[str, str]] | None = None) -> pd.DataFrame:
+def _to_float(v) -> float | None:
+    try:
+        if v is None or v == "":
+            return None
+        return float(str(v).replace("+", "").strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_sgo_game_lines(events: list[dict], d: date) -> pd.DataFrame:
+    """Extrae spread_home y total de los partidos previos al inicio desde eventos SGO."""
+    rows = []
+    now_iso = iso_now()
+    for ev in events:
+        st = ev.get("status") or {}
+        if st.get("started") or st.get("live") or st.get("ended") or st.get("completed"):
+            continue
+        teams = ev.get("teams", {})
+        home = team_tri(((teams.get("home") or {}).get("names") or {}).get("short"))
+        away = team_tri(((teams.get("away") or {}).get("names") or {}).get("short"))
+        if not home or not away:
+            continue
+        sp_home_vals: list[float] = []
+        sp_away_vals: list[float] = []
+        tot_vals: list[float] = []
+        for odd in (ev.get("odds") or {}).values():
+            if odd.get("periodID") != "game" or odd.get("statID") != "points":
+                continue
+            bt = odd.get("betTypeID")
+            ent = odd.get("statEntityID")
+            side = odd.get("sideID")
+            if bt == "sp" and ent == "home" and side == "home":
+                for bo in (odd.get("byBookmaker") or {}).values():
+                    if bo.get("available") is False:
+                        continue
+                    v = _to_float(bo.get("spread"))
+                    if v is not None:
+                        sp_home_vals.append(v)
+                if not sp_home_vals:
+                    v = _to_float(odd.get("bookSpread") or odd.get("fairSpread"))
+                    if v is not None:
+                        sp_home_vals.append(v)
+            elif bt == "sp" and ent == "away" and side == "away":
+                for bo in (odd.get("byBookmaker") or {}).values():
+                    if bo.get("available") is False:
+                        continue
+                    v = _to_float(bo.get("spread"))
+                    if v is not None:
+                        sp_away_vals.append(-v)
+                if not sp_away_vals:
+                    v = _to_float(odd.get("bookSpread") or odd.get("fairSpread"))
+                    if v is not None:
+                        sp_away_vals.append(-v)
+            elif bt == "ou" and ent == "all":
+                for bo in (odd.get("byBookmaker") or {}).values():
+                    if bo.get("available") is False:
+                        continue
+                    v = _to_float(bo.get("overUnder"))
+                    if v is not None:
+                        tot_vals.append(v)
+                if not tot_vals:
+                    v = _to_float(odd.get("bookOverUnder") or odd.get("fairOverUnder"))
+                    if v is not None:
+                        tot_vals.append(v)
+        sp_vals = sp_home_vals or sp_away_vals
+        if not sp_vals and not tot_vals:
+            continue
+        rows.append({
+            "date": d.isoformat(),
+            "home": home,
+            "away": away,
+            "spread_home": round(float(np.median(sp_vals)), 1) if sp_vals else None,
+            "total": round(float(np.median(tot_vals)), 1) if tot_vals else None,
+            "provider": "SportsGameOdds",
+            "source": "sgo",
+            "fetched_at": now_iso,
+        })
+    return pd.DataFrame(rows)
+
+
+def fetch_sgo_game_lines(d: date) -> pd.DataFrame:
+    """Descarga spread/total del día desde SportsGameOdds (respaldo cuando ESPN falla)."""
     if not key("SGO_API_KEY"):
-        raise RuntimeError("Falta SGO_API_KEY en el archivo .env")
+        return pd.DataFrame()
     start, end = _window(d)
     params = {"leagueID": "NBA", "oddsAvailable": "true", "startsAfter": start,
               "startsBefore": end, "limit": 50}
@@ -69,6 +151,34 @@ def fetch_sgo(d: date, markets: list[str], games: list[tuple[str, str]] | None =
         cursor = data.get("nextCursor")
         if not cursor:
             break
+    return _extract_sgo_game_lines(events, d)
+
+
+def fetch_sgo(d: date, markets: list[str], games: list[tuple[str, str]] | None = None) -> pd.DataFrame:
+    if not key("SGO_API_KEY"):
+        raise RuntimeError("Falta SGO_API_KEY en el archivo .env")
+    start, end = _window(d)
+    params = {"leagueID": "NBA", "oddsAvailable": "true", "includeAltLines": "true",
+              "startsAfter": start, "startsBefore": end, "limit": 50}
+    events, cursor = [], None
+    for _ in range(5):
+        if cursor:
+            params["cursor"] = cursor
+        data = http_get(SGO_URL, params=params, headers={"x-api-key": key("SGO_API_KEY")})
+        events += data.get("data", [])
+        cursor = data.get("nextCursor")
+        if not cursor:
+            break
+    try:  # guarda spread/total reales sin gastar llamadas adicionales
+        gl_df = _extract_sgo_game_lines(events, d)
+        if not gl_df.empty:
+            started = storage.started_teams(d.isoformat())
+            if started:
+                gl_df = gl_df[~(gl_df["home"].isin(started) | gl_df["away"].isin(started))]
+            if not gl_df.empty:
+                storage.upsert_df("game_lines", gl_df)
+    except Exception:  # noqa: BLE001
+        pass
     wanted_games = {tuple(g) for g in games} if games else None
     rows = []
     for ev in events:
@@ -103,10 +213,13 @@ def fetch_sgo(d: date, markets: list[str], games: list[tuple[str, str]] | None =
                 for alt in (bo.get("altLines") or []):
                     if alt.get("available") is False or alt.get("overUnder") in (None, ""):
                         continue
+                    alt_dec = _american_to_dec(alt.get("odds"))
+                    if alt_dec is None or not (1.04 <= alt_dec <= 3.60):
+                        continue
                     rows.append({"date": d.isoformat(), "home": home, "away": away, "player_name": name,
                                  "player_norm": norm_name(name), "market": market,
                                  "line": float(alt["overUnder"]), "side": side,
-                                 "dec": _american_to_dec(alt.get("odds")), "book": book})
+                                 "dec": alt_dec, "book": book})
     storage.set_meta("sgo_last_objects", len(events))
     return _pair(rows, "sgo")
 

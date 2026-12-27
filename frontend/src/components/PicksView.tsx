@@ -84,11 +84,12 @@ function selectParlay(
 ) {
   const qq = q.trim().toLowerCase();
   const onlyReal = data.summary.lines_real > 0 && !includeEstimated;
+  const hasRealAlts = (data.parlay_picks ?? []).some((p) => p.is_real_alt);
   const rows = (data.parlay_picks ?? []).filter((p) =>
     p.status !== "OUT" && (qq ? true : p.risk !== "ALTO") &&
     p.odds_dec >= minOdds && p.odds_dec <= maxOdds &&
     (!qq || p.player.toLowerCase().includes(qq) || p.team.toLowerCase().includes(qq) || p.opp.toLowerCase().includes(qq)) &&
-    (!onlyReal || p.is_real_alt || p.parent_line_source === "mercado") &&
+    (!onlyReal || (hasRealAlts ? p.is_real_alt : (p.is_real_alt || p.parent_line_source === "mercado"))) &&
     matchesStats(p.market, selectedStats) &&
     (game === "ALL" || [p.team, p.opp].sort().join("-") === game));
   const bestByMarket = new Map<string, ParlayPick>();

@@ -514,3 +514,61 @@ def test_reglas_por_resultados(day):
     assert all(p["tier"] == "JUSTO" for p in picks if p["status"] in ("OUT", "DOUBTFUL"))
     # Ningún mercado tiene prohibición artificial en config
     assert any(p["market"] == "PRA" for p in picks)
+
+
+def test_injury_pdf_sin_espacios_2026():
+    """El PDF oficial NBA 2026 pega palabras (x_tolerance < 3); debe asignar team y filtrar fecha."""
+    from datetime import date
+    from backend.sources import injury_pdf
+
+    lines = [
+        "Injury Report: 12/27/26 02:30 PM",
+        "GameDate GameTime Matchup Team PlayerName CurrentStatus Reason",
+        "12/27/2026 03:30(ET) OKC@HOU OklahomaCityThunder Caruso,Alex Out Injury/Illness-LeftAnkleSoreness",
+        "Gilgeous-Alexander,Shai Out Injury/Illness-RightAnkleSprain",
+        "Holmgren,Chet Out Injury/Illness-LeftKnee",
+        "HoustonRockets SmithJr.,Jabari Available Injury/Illness-RightAnkleSprain",
+        "Thornton,Bruce Out GLeague-OnAssignment",
+        "12/28/2026 07:30(ET) NOP@TOR NewOrleansPelicans Player,Tomorrow Out Rest",
+    ]
+    df = injury_pdf.parse_lines(lines, date(2026, 12, 27))
+    assert not df.empty
+    assert df["team"].notna().all()
+    okc = set(df[df["team"] == "OKC"]["player_name"])
+    assert {"Alex Caruso", "Shai Gilgeous-Alexander", "Chet Holmgren"} <= okc
+    assert set(df[df["team"] == "HOU"]["player_name"]) == {"Bruce Thornton"}
+    assert "Tomorrow Player" not in set(df["player_name"])
+
+
+def test_riesgo_masivo_paliza_y_bloqueo_cuota_108():
+    """Spread -17.5 marca riesgo masivo ALTO; _find_parlay_low no pisa líneas reales 1.08."""
+    import numpy as np
+    from backend.config import PARAMS
+    from backend.model import engine, sim
+
+    c = {
+        "status": "ACTIVO", "gp": 20, "opp": "OKC", "h2h_hits": {"over": 2, "under": 1}, "h2h_n": 3,
+        "b2b": False, "three_in_four": False, "long_road_trip": False, "altitude": False,
+        "rest_risk": False, "spread_abs": 17.5, "opp_outs": [{"name": f"P{i}", "min": 28} for i in range(5)],
+        "opp_outs_min": 140.0, "min_s": 32.0, "min_l5": 32.0, "min_cv": 0.10, "net_gap": 10.0,
+        "pf_s": 2.0, "opp_fta_rank": 15, "market": "REB", "fg3a_l5": 1.0, "fg3a_s": 1.0,
+        "fga_l5": 15.0, "fga_s": 15.0,
+    }
+    risks = engine._risks("over", c, PARAMS)
+    lvl, _ = engine._risk_level(risks, "ACTIVO")
+    assert lvl == "ALTO"
+    assert any("Riesgo masivo de paliza" in r["label"] for r in risks)
+
+    draws = np.array([3, 4, 5, 6, 7, 8, 9, 10] * 625, dtype=float)
+    vals = np.array([6, 7, 8, 7, 9, 8, 6, 7, 8, 7, 6, 8], dtype=float)
+    ss = sim.summarize_draws(draws)
+    # 4.5 tiene cuota real 1.08 y 5.5 tiene 1.20 -> ninguna es elegible y NO debe inventar estimada
+    cand = engine._find_parlay_low(
+        pid=1, market="REB", std_line=6.5, parent_line_source="mercado",
+        alt_rows=None, draws=draws, sim_sum=ss, vals=vals, raw_est=6.8, sd_est=1.8,
+        discrete=True, p_over_offset=0.0, min_s=30.0, min_cv=0.10, fga_s=14.0, fg3a_s=2.0,
+        spread_abs=3.0, foul_pct=5.0, b2b=False, long_road_trip=False, altitude=False,
+        status="ACTIVO", p=PARAMS, prob_fn=lambda L: 0.80, mkt_center=6.8, role_ok=True,
+        all_real_over={4.5: (1.08, "fanduel"), 5.5: (1.20, "fanduel")},
+    )
+    assert cand is None

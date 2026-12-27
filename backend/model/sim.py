@@ -80,6 +80,7 @@ def simulate_player(
     ref_foul_factor: float = 1.0,
     ref_total_factor: float = 1.0,
     spread_abs: float | None = None,
+    opp_outs_min: float = 0.0,
     net_gap: float | None = None,
     pf_s: float = 2.2,
     opp_fta_rank: int = 15,
@@ -115,17 +116,29 @@ def simulate_player(
 
     sim_min = np.clip(rng.normal(min_mu, min_sd_eff, N), 4.0, 45.0)
 
-    # Probabilidad de paliza SOLO cuando hay exceso de ventaja (los promedios ya incluyen palizas normales)
+    # Probabilidad de paliza graduada (spread alto y/o rival con demasiadas bajas)
     p_blow = 0.0
-    if min_mu >= 24.0:
-        if spread_abs is not None:
-            p_blow = _clip((spread_abs - 9.5) * 0.025, 0.0, 0.25)
-        elif net_gap is not None:
+    if min_mu >= 23.0:
+        eff_spread = spread_abs
+        if eff_spread is None and opp_outs_min >= 75.0:
+            eff_spread = 9.0 + min(8.0, (opp_outs_min - 65.0) * 0.09)
+        elif eff_spread is not None and opp_outs_min >= 90.0:
+            eff_spread = max(eff_spread, 12.5)
+        if eff_spread is not None and eff_spread > 13.5:
+            p_blow = _clip(0.22 + (eff_spread - 13.5) * 0.075, 0.22, 0.58)
+            cut_lo, cut_hi = 0.16, 0.34
+        elif eff_spread is not None and eff_spread > 9.5:
+            p_blow = _clip((eff_spread - 9.5) * 0.055, 0.0, 0.22)
+            cut_lo, cut_hi = 0.11, 0.25
+        elif eff_spread is None and net_gap is not None:
             p_blow = _clip((net_gap - 10.5) * 0.018, 0.0, 0.20)
+            cut_lo, cut_hi = 0.10, 0.24
+        else:
+            cut_lo, cut_hi = 0.10, 0.24
     if p_blow > 0.0:
         hit_blow = rng.random(N) < p_blow
         if hit_blow.any():
-            cut = rng.uniform(0.10, 0.26, size=int(hit_blow.sum()))
+            cut = rng.uniform(cut_lo, cut_hi, size=int(hit_blow.sum()))
             sim_min[hit_blow] *= (1.0 - cut)
 
     # Probabilidad de foul trouble (árbitros estrictos + pf_s alto + rival que saca TL)

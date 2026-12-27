@@ -309,10 +309,24 @@ def _risks(side: str, c: dict, p: ModelParams) -> list[dict]:
         if c.get("rest_risk"):
             add("Contexto de tabla: posible rotación corta o descansos", 1.2, "media")
         spread = c["spread_abs"]
-        if c["min_s"] >= 26 and spread is not None and spread >= p.blowout_spread:
-            add(f"Partido muy disparejo (ventaja de {spread:.1f} pts): podría descansar al final", 2.0, "alta")
-        elif c["min_s"] >= 26 and spread is not None and spread >= 8:
-            add(f"Partido disparejo (ventaja de {spread:.1f} pts): posible paliza", 1.0, "media")
+        opp_outs = c.get("opp_outs") or []
+        opp_outs_min = float(c.get("opp_outs_min") or 0.0)
+        if c["min_s"] >= 23 and (
+            (spread is not None and spread >= 14.5)
+            or (spread is not None and spread >= 11.5 and opp_outs_min >= 80.0)
+            or (spread is None and opp_outs_min >= 100.0)
+        ):
+            why_parts = []
+            if spread is not None:
+                why_parts.append(f"spread {spread:.1f} pts")
+            if opp_outs:
+                why_parts.append(f"{len(opp_outs)} bajas clave en {c['opp']}")
+            add(f"Riesgo masivo de paliza ({' · '.join(why_parts)}): titulares pueden descansar el 4.º cuarto", 3.6, "alta")
+        elif c["min_s"] >= 25 and spread is not None and spread >= p.blowout_spread:
+            add(f"Partido muy disparejo (ventaja de {spread:.1f} pts): podría descansar al final", 2.3, "alta")
+        elif c["min_s"] >= 25 and ((spread is not None and spread >= 8.0) or opp_outs_min >= 70.0):
+            why_mod = f"ventaja de {spread:.1f} pts" if (spread is not None and spread >= 8.0) else f"{len(opp_outs)} bajas clave en {c['opp']}"
+            add(f"Partido disparejo ({why_mod}): posible paliza", 1.1, "media")
         elif c["min_s"] >= 26 and c["net_gap"] is not None and c["net_gap"] >= p.blowout_net:
             add("Hay mucha diferencia de nivel entre los equipos", 1.2, "media")
         if c["min_cv"] > 0.22:
@@ -643,10 +657,21 @@ def _find_parlay_low(
     prob_fn=None,
     mkt_center: float | None = None,
     role_ok: bool = True,
+    all_real_over: dict[float, tuple[float, str]] | None = None,
 ) -> dict | None:
     """Encuentra el mejor escalón de línea baja (OVER) en rango 1.30–1.75 decimal."""
     candidates: list[dict] = []
-    seen_real_lines: set[float] = set()
+    real_map: dict[float, tuple[float, str]] = dict(all_real_over) if all_real_over else {}
+    if alt_rows is not None and not alt_rows.empty:
+        valid = alt_rows[alt_rows["over_dec"].notna()]
+        for ln, grp in valid.groupby("line"):
+            ln_f = float(ln)
+            best_row = grp.loc[grp["over_dec"].idxmax()]
+            dec_b = float(best_row["over_dec"])
+            cur = real_map.get(ln_f)
+            if cur is None or dec_b > cur[0]:
+                real_map[ln_f] = (dec_b, str(best_row["book"]))
+    seen_real_lines: set[float] = set(real_map.keys())
 
     def _eval_candidate(ln_f: float, dec: float, book: str, is_real_alt: bool) -> dict | None:
         if is_real_alt:
@@ -688,8 +713,10 @@ def _find_parlay_low(
         l10_ok = (n10 < 8) or (h10_r >= 0.80) or (h10_r >= 0.70 and h5_r >= 0.80 and hS_r >= 0.72)
         s_ok = (nS < 8) or (hS_r >= 0.70)
         floor_ok = sim_sum["p20"] >= ln_f - 0.5 and emp_p20 >= ln_f - 1.0
+        blowout_bad = spread_abs is not None and spread_abs >= 12.5 and min_s >= 24.0
         rec_ok = bool(
             role_ok
+            and not blowout_bad
             and p_real >= 0.72
             and sc["prob_edge_pts"] >= -4.5
             and l5_ok and l10_ok and s_ok and floor_ok
@@ -701,41 +728,39 @@ def _find_parlay_low(
         }
 
     # A) Líneas alternas reales en prop_alt_lines / prop_lines
-    if alt_rows is not None and not alt_rows.empty:
-        valid = alt_rows[alt_rows["over_dec"].notna()]
-        for ln, grp in valid.groupby("line"):
-            ln_f = float(ln)
-            seen_real_lines.add(ln_f)
-            best_row = grp.loc[grp["over_dec"].idxmax()]
-            dec = float(best_row["over_dec"])
-            if not (p.parlay_min_odds <= dec <= p.parlay_max_odds):
-                continue
-            cand = _eval_candidate(ln_f, dec, str(best_row["book"]), True)
-            if cand is not None:
-                candidates.append(cand)
-
-    # B) Escalones .5 estimados desde la distribución del simulador centrada en el mercado
-    mc = mkt_center if (mkt_center is not None and mkt_center == mkt_center) else (raw_est if raw_est == raw_est else sim_sum["mean"])
-    draws_mkt = np.clip(draws + (mc - sim_sum["mean"]), 0.0, None)
-    max_steps = int(min(12, math.floor(std_line)))
-    for k in range(1, max_steps + 1):
-        ln_f = round((std_line - k) * 2) / 2
-        if ln_f < 0.5 or ln_f in seen_real_lines:
+    for ln_f, (dec, book) in sorted(real_map.items()):
+        if not (p.parlay_min_odds <= dec <= p.parlay_max_odds):
             continue
-        po_m, _, pp_m = sim.probs_from_draws(draws_mkt, ln_f)
-        po_mkt = po_m / max(1e-9, 1.0 - pp_m)
-        imp_est = _clip(po_mkt + 0.035, 0.12, 0.90)
-        dec_est = round(1.0 / imp_est, 3)
-        if not (p.parlay_min_odds <= dec_est <= p.parlay_max_odds):
-            continue
-        cand = _eval_candidate(ln_f, dec_est, "escalón estimado", False)
+        cand = _eval_candidate(ln_f, dec, book, True)
         if cand is not None:
             candidates.append(cand)
 
+    # B) Si ya existe una escalera real de líneas alternas de las casas, NO inventar escalones estimados
+    has_real_alt_ladder = any(ln < std_line - 0.01 for ln in real_map)
+    if not has_real_alt_ladder:
+        mc = mkt_center if (mkt_center is not None and mkt_center == mkt_center) else (raw_est if raw_est == raw_est else sim_sum["mean"])
+        sd_book = max(0.55, 0.75 * sd_est)
+        max_steps = int(min(12, math.floor(std_line)))
+        for k in range(1, max_steps + 1):
+            ln_f = round((std_line - k) * 2) / 2
+            if ln_f < 0.5 or ln_f in seen_real_lines:
+                continue
+            po_m, pu_m, _ = dist.probs(mc, sd_book, ln_f, discrete)
+            po_mkt = po_m / max(1e-9, po_m + pu_m)
+            step_scale = 2.5 if market == "PTS" else 1.0
+            alt_vig = 0.045 + 0.015 * min(max(1.0, (std_line - ln_f) / step_scale), 4.0)
+            imp_est = _clip(po_mkt + alt_vig, 0.10, 0.95)
+            dec_est = round(1.0 / imp_est, 3)
+            if not (p.parlay_min_odds <= dec_est <= p.parlay_max_odds):
+                continue
+            cand = _eval_candidate(ln_f, dec_est, "escalón estimado", False)
+            if cand is not None:
+                candidates.append(cand)
+
     if not candidates:
         return None
-    # Prefiere candidatas recomendables, luego líneas reales recomendables y mayor seguridad/probabilidad
-    candidates.sort(key=lambda x: (-int(x["rec_ok"]), -int(x["is_real_alt"] and x["rec_ok"]), -x["parlay_score"], -x["p_real"], -x["prob_edge_pts"]))
+    # Prefiere candidatas recomendables, luego alternas reales de casas y mayor seguridad/probabilidad
+    candidates.sort(key=lambda x: (-int(x["rec_ok"]), -int(x["is_real_alt"]), -x["parlay_score"], -x["p_real"], -x["prob_edge_pts"]))
     return candidates[0]
 
 
@@ -916,7 +941,7 @@ def build_day(D: date, p: ModelParams = PARAMS) -> dict:
             spread_team = None if spread_home is None else (spread_home if is_home else -spread_home)
             team_ctx = dict(
                 team=team, opp=opp, home=is_home, spread_team=spread_team, total=total,
-                start_utc=gm.start_utc, fat=fat[team], opp_fat=fat[opp], outs=outs[team],
+                start_utc=gm.start_utc, fat=fat[team], opp_fat=fat[opp], outs=outs[team], opp_outs=outs[opp],
                 tp=tp, lg=lg,
                 doubts=[x for x in doubts[team]["fresh"] + doubts[team]["long"]],
                 form=form.get(team), opp_form=form.get(opp),
@@ -1055,6 +1080,10 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
     vf_op = t.get("opp_venue_form") or {}
     th2h = t.get("team_h2h") or {}
 
+    opp_outs_raw = t.get("opp_outs") or {}
+    opp_key_outs = opp_outs_raw.get("fresh", []) + opp_outs_raw.get("long", [])
+    opp_outs_min = round(sum(float(o["min"]) for o in opp_key_outs), 1)
+
     base_ctx = {
         "player_id": int(pid), "player": name, "team": t["team"], "opp": t["opp"], "home": t["home"],
         "status": status, "gp": gp, "min_s": min_s, "min_l5": min_l5, "min_l10": min_l10, "min_cv": min_cv,
@@ -1068,7 +1097,7 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
         "altitude": t["fat"].get("altitude", False),
         "altitude_venue": t["fat"].get("altitude_venue"),
         "opp_b2b": t["opp_fat"]["b2b"],
-        "outs": t["outs"], "spread_team": t["spread_team"],
+        "outs": t["outs"], "opp_outs": opp_key_outs, "opp_outs_min": opp_outs_min, "spread_team": t["spread_team"],
         "spread_abs": None if t["spread_team"] is None else abs(t["spread_team"]),
         "total": t["total"],
         "net_gap": abs(float(me["net_rtg"] - op["net_rtg"])),
@@ -1179,6 +1208,7 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
         ref_foul_factor=ref_foul_factor,
         ref_total_factor=ref_total_factor,
         spread_abs=base_ctx["spread_abs"],
+        opp_outs_min=opp_outs_min,
         net_gap=base_ctx["net_gap"],
         pf_s=base_ctx["pf_s"],
         opp_fta_rank=base_ctx["opp_fta_rank"],
@@ -1234,9 +1264,25 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
         sd = max(sim_sum["sd"], 0.6)
         discrete = market in DISCRETE_MARKETS
 
-        # Línea estándar (conserva momios >= 1.25)
+        # Línea estándar (conserva momios >= 1.25) y mapa completo de cuotas reales OVER (incl. 1.04–1.24)
         best = _best_line(_sane_lines(props_by.get((pnorm, market)), _m(vals), sd_emp, allow_alt=False))
-        alt_sane = _sane_lines(alt_props_by.get((pnorm, market)), _m(vals), sd_emp, allow_alt=True)
+        raw_alt_df = alt_props_by.get((pnorm, market))
+        all_real_over: dict[float, tuple[float, str]] = {}
+        if raw_alt_df is not None and not raw_alt_df.empty:
+            mean_v = _m(vals)
+            sd_v = sd_emp if sd_emp == sd_emp and sd_emp > 0 else max(1.0, 0.35 * max(mean_v, 1.0))
+            lo_t = max(3.5 * sd_v, 0.75 * mean_v, 4.0)
+            hi_t = max(3.0 * sd_v, 0.60 * mean_v, 2.5)
+            ov_df = raw_alt_df[
+                raw_alt_df["over_dec"].notna()
+                & (raw_alt_df["line"] >= max(0.5, mean_v - lo_t))
+                & (raw_alt_df["line"] <= mean_v + hi_t)
+                & raw_alt_df["over_dec"].between(1.04, 3.60)
+            ]
+            for ln_a, ga in ov_df.groupby("line"):
+                br = ga.loc[ga["over_dec"].idxmax()]
+                all_real_over[float(ln_a)] = (float(br["over_dec"]), str(br["book"]))
+        alt_sane = _sane_lines(raw_alt_df, _m(vals), sd_emp, allow_alt=True)
         raw_est = estimator.raw_estimate(l5, l10, s_mean, f_def, f_vac, f_fat)
         est_line = estimator.estimate_line(market, raw_est, calib)
         if best:
@@ -1370,6 +1416,7 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                 prob_fn=_over_prob_at_line,
                 mkt_center=mkt_center,
                 role_ok=role_ok,
+                all_real_over=all_real_over,
             )
             if cand_low:
                 f_dec_low, f_am_low = sim.fair_odds_pair(cand_low["p_real"])
@@ -1394,10 +1441,20 @@ def _player(h, p, pid, name, g, t, inj, props_by, alt_props_by, calib, position,
                     "hit_season_pct": cand_low["hS_pct"],
                 }
 
-        # Curva base de simulación para la barra "Mueve la línea" (usa exactamente _over_prob_at_line)
-        extra_curve = [parlay_alt["line"]] if parlay_alt else None
+        # Curva base de simulación para la barra "Mueve la línea" (incluye cuota real de casino si existe)
+        extra_set = {ln_a for ln_a in all_real_over if 0.5 <= ln_a <= line + (10.0 if market == "PTS" else 4.0)}
+        if parlay_alt:
+            extra_set.add(parlay_alt["line"])
+        extra_curve = sorted(extra_set) if extra_set else None
         over_curve_pts = sim.build_sim_curve(draws, line, market, p_over_offset=0.0, extra_lines=extra_curve)
-        sim_curves_map[market] = [[pt["line"], round(100.0 * _over_prob_at_line(pt["line"]), 1)] for pt in over_curve_pts]
+        sim_curves_map[market] = [
+            (
+                [pt["line"], round(100.0 * _over_prob_at_line(pt["line"]), 1), round(all_real_over[pt["line"]][0], 3)]
+                if pt["line"] in all_real_over
+                else [pt["line"], round(100.0 * _over_prob_at_line(pt["line"]), 1)]
+            )
+            for pt in over_curve_pts
+        ]
 
         for side in ("over", "under"):
             risks = _risks(side, c, p)

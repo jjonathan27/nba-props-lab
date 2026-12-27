@@ -1,4 +1,4 @@
-import type { GameLog, Side } from "./types";
+import type { CompactSimCurvePoint, GameLog, Side } from "./types";
 import { MARKET_COL } from "./types";
 
 // ------------------------------------------------------------------ API
@@ -113,7 +113,7 @@ export function probAt(
   p: { proj: number; sd: number; discrete: boolean; line: number; side: Side; p_model: number; sim_curve?: { line: number; p_over: number; p_under: number }[] },
   line: number,
   sideOverride?: Side,
-  compactCurve?: [number, number][],
+  compactCurve?: CompactSimCurvePoint[],
 ) {
   const s = sideOverride ?? p.side;
   if (compactCurve && compactCurve.length) {

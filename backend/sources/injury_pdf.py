@@ -11,9 +11,21 @@ from ..common import ET, TEAMS, http_get, iso_now, norm_name, team_tri
 
 URL = "https://ak-static.cms.nba.com/referee/injury/Injury-Report_{d}_{hh}_{mm}{ap}.pdf"
 STATUS = {"out": "OUT", "doubtful": "DOUBTFUL", "questionable": "GTD", "probable": "PROBABLE"}
-_LEAD = re.compile(r"^(\d{2}/\d{2}/\d{4}\s+)?(\d{2}:\d{2}\s*\(ET\)\s+)?([A-Z]{2,3}@[A-Z]{2,3}\s+)?")
+_LEAD = re.compile(r"^(\d{2}/\d{2}/\d{4}\s*)?(\d{2}:\d{2}\s*\(ET\)\s*)?([A-Z]{2,3}@[A-Z]{2,3}\s*)?")
+_DATE_LEAD = re.compile(r"^(\d{2})/(\d{2})/(\d{4})\b")
+_HEADER_RE = re.compile(r"^(Injury\s*Report:|Page\s*\d+\s*of\s*\d+|Game\s*Date\b)", re.I)
 _ROW = re.compile(r"^(?P<name>[^,\d]+(?:,\s*[^,\d]+?)+?)\s+(?P<status>Out|Doubtful|Questionable|Probable|Available)\b\s*(?P<reason>.*)$")
-_TEAM_NAMES = sorted(TEAMS.values(), key=len, reverse=True)
+
+def _build_team_patterns() -> list[tuple[str, str]]:
+    pairs: dict[str, str] = {}
+    for tri, full_name in TEAMS.items():
+        pairs[full_name] = tri
+        pairs[full_name.replace(" ", "")] = tri
+    pairs["Los Angeles Clippers"] = "LAC"
+    pairs["LosAngelesClippers"] = "LAC"
+    return sorted(pairs.items(), key=lambda kv: -len(kv[0]))
+
+_TEAM_PATTERNS = _build_team_patterns()
 
 
 def _url_for(dt: datetime) -> str:
@@ -74,24 +86,44 @@ def parse_pdf(content: bytes, d: date, url: str = "") -> pd.DataFrame:
     lines: list[str] = []
     with pdfplumber.open(io.BytesIO(content)) as pdf:
         for page in pdf.pages:
-            lines += (page.extract_text() or "").splitlines()
+            lines += (page.extract_text(x_tolerance=1.5) or "").splitlines()
     return parse_lines(lines, d, url)
 
 
 def parse_lines(lines: list[str], d: date, url: str = "") -> pd.DataFrame:
     rows: list[dict] = []
-    team = None
+    team: str | None = None
+    cur_date: str | None = None
+    target_iso = d.isoformat()
+    has_target_date = any(
+        (m_d := _DATE_LEAD.match(raw.strip()))
+        and f"{m_d.group(3)}-{m_d.group(1)}-{m_d.group(2)}" == target_iso
+        for raw in lines
+    )
     for raw in lines:
         line = raw.strip()
-        if not line or line.startswith(("Injury Report:", "Page ", "Game Date")):
+        if not line or _HEADER_RE.match(line):
             continue
+        m_dt = _DATE_LEAD.match(line)
+        if m_dt:
+            cur_date = f"{m_dt.group(3)}-{m_dt.group(1)}-{m_dt.group(2)}"
         line = _LEAD.sub("", line).strip()
-        for tn in _TEAM_NAMES:
-            if line.startswith(tn):
-                team = team_tri(tn)
-                line = line[len(tn):].strip()
+        if has_target_date and cur_date is not None and cur_date != target_iso:
+            continue
+        for pat, tri in _TEAM_PATTERNS:
+            if line == pat or line.startswith(pat + " "):
+                team = tri
+                line = line[len(pat):].strip()
                 break
-        if not line or "NOT YET SUBMITTED" in line:
+            if " " not in pat and line.startswith(pat):
+                nxt = line[len(pat):len(pat) + 1]
+                if not nxt or nxt.isupper():
+                    team = tri
+                    line = line[len(pat):].strip()
+                    break
+        if not line or "NOTYETSUBMITTED" in line.upper().replace(" ", ""):
+            continue
+        if team is None:
             continue
         m = _ROW.match(line)
         if m:
@@ -104,10 +136,12 @@ def parse_lines(lines: list[str], d: date, url: str = "") -> pd.DataFrame:
     df = pd.DataFrame(rows)
     if df.empty:
         return df
-    df = df[df["status"].notna()].copy()
-    df["date"] = d.isoformat()
-    df["player_norm"] = df["player_name"].map(norm_name)
+    df = df[df["status"].notna() & df["team"].notna()].copy()
+    if df.empty:
+        return df
+    df["date"] = target_iso
     df["player_name"] = df["player_name"].map(_first_last)
+    df["player_norm"] = df["player_name"].map(norm_name)
     df["source"] = "nba-oficial"
     df["fetched_at"] = iso_now()
     df.attrs["url"] = url
@@ -115,9 +149,10 @@ def parse_lines(lines: list[str], d: date, url: str = "") -> pd.DataFrame:
 
 
 def _first_last(n: str) -> str:
-    """'Udeh, Jr., Ernest' -> 'Ernest Udeh Jr.' · 'Brown, Jaylen' -> 'Jaylen Brown'."""
-    parts = [x.strip() for x in n.split(",") if x.strip()]
-    return " ".join([parts[-1]] + parts[:-1]) if len(parts) > 1 else n.strip()
+    """'Udeh, Jr., Ernest' -> 'Ernest Udeh Jr.' · 'SmithJr.,Jabari' -> 'Jabari Smith Jr.'."""
+    s = re.sub(r"([a-z])(Jr\.?|Sr\.?|II|III|IV)\b", r"\1 \2", n)
+    parts = [x.strip() for x in s.split(",") if x.strip()]
+    return " ".join([parts[-1]] + parts[:-1]) if len(parts) > 1 else s.strip()
 
 
 def fetch_official(d: date) -> tuple[pd.DataFrame, str | None]:

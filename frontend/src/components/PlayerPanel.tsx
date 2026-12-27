@@ -87,10 +87,26 @@ export default function PlayerPanel({
   const hSPct = hS.n ? (100 * hS.h) / hS.n : 0;
   const isAtStd = Math.abs(line - pick.line) < 1e-6 && sliderSide === pick.side;
   const isAtParlay = !!(over && pick.parlay_alt && Math.abs(line - pick.parlay_alt.line) < 1e-6);
+  const realCurveDec = over ? compactCurve?.find((pt) => Math.abs(pt[0] - line) < 1e-6)?.[2] : undefined;
 
   const verdict = useMemo(() => {
     const pPct = Math.round(100 * prob);
     const minTxt = fmtOdds(minDec, oddsMode);
+    if (over && realCurveDec != null && realCurveDec < 1.30) {
+      return {
+        tone: "border-rose-400/40 bg-rose-500/10 text-rose-100",
+        title: `✗ Paga muy poco en casinos (${fmtOdds(realCurveDec, oddsMode)})`,
+        body: `Aunque tiene ${pPct}% de probabilidad, las casas reales pagan menos de 1.30 en esta línea y no aporta valor al parlay. Sube un escalón en la barra.`,
+      };
+    }
+    if (over && pick.risk === "ALTO" && (pick.blowout_pct >= 30 || pick.risks.some((r) => r.label.toLowerCase().includes("paliza")))) {
+      const blowMsg = pick.risks.find((r) => r.label.toLowerCase().includes("paliza"))?.label;
+      return {
+        tone: "border-rose-400/40 bg-rose-500/10 text-rose-100",
+        title: "⚠ Riesgo alto de paliza (puede descansar al final)",
+        body: blowMsg ?? `La simulación marca ${pick.blowout_pct.toFixed(0)}% de probabilidad de recorte de minutos por paliza.`,
+      };
+    }
     const l5Ok = h5.n < 5 || h5Pct >= 80 || (h5Pct >= 60 && h10Pct >= 80 && prob >= 0.75);
     const l10Ok = h10.n < 8 || h10Pct >= 80 || (h10Pct >= 70 && h5Pct >= 80 && hSPct >= 72);
     const sOk = hS.n < 8 || hSPct >= 70;
@@ -120,7 +136,7 @@ export default function PlayerPanel({
       title: "✗ Ya NO es recomendable en esta línea",
       body: `La probabilidad baja a ${pPct}% o el historial reciente (${h10.h}/${h10.n} L10) no respalda esta línea.`,
     };
-  }, [prob, minDec, oddsMode, over, h5Pct, h10Pct, hSPct, h5.h, h5.n, h10.h, h10.n, hS.h, hS.n, pick.risk]);
+  }, [prob, minDec, oddsMode, over, realCurveDec, line, pick.sim_p20, pick.blowout_pct, pick.risks, h5Pct, h10Pct, hSPct, h5.h, h5.n, h10.h, h10.n, hS.h, hS.n, pick.risk]);
 
   // Razones y riesgos coherentes con la línea actualmente seleccionada en la barra
   const stdOnlyPrefixes = ["Racha reciente en contra", "Línea inflada", "Partidos muy", "Consenso limpio difiere", "Línea sospechosa"];
@@ -316,6 +332,11 @@ export default function PlayerPanel({
                 <div className="ml-auto text-right">
                   <span className={`text-lg font-extrabold ${sideText(sliderSide)}`}>{arrow(sliderSide)} {line}</span>
                   <span className="ml-2 text-lg font-extrabold text-white">{(100 * prob).toFixed(0)}%</span>
+                  {realCurveDec != null && (
+                    <span className={`ml-2 rounded px-1.5 py-0.5 font-mono text-xs font-semibold ${realCurveDec < 1.30 ? "bg-rose-500/15 text-rose-300" : "bg-emerald-500/15 text-emerald-300"}`}>
+                      {fmtOdds(realCurveDec, oddsMode)}
+                    </span>
+                  )}
                 </div>
               </div>
               <input type="range" className="mt-2 w-full accent-emerald-400" min={0} max={options.length - 1} step={1}

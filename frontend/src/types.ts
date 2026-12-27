@@ -5,6 +5,8 @@ export type TrackMode = "derecha" | "parlay_baja";
 
 export interface RiskItem { label: string; w: number; sev: "alta" | "media" | "baja" }
 
+export type CompactSimCurvePoint = [number, number] | [number, number, number];
+
 export interface SimCurvePoint {
   line: number;
   p_over: number;
@@ -226,7 +228,7 @@ export interface PlayerPayload {
   venue_form?: TeamVenueForm | null; opp_venue_form?: TeamVenueForm | null;
   team_h2h?: TeamH2H | null; standings?: TeamStanding | null; opp_standings?: TeamStanding | null;
   importance?: GameImportance | null; referees?: RefCrew | null; pm_game?: PmGame | null;
-  sim_curves?: Record<string, [number, number][]>;
+  sim_curves?: Record<string, CompactSimCurvePoint[]>;
   tech?: PlayerTech;
 }
 

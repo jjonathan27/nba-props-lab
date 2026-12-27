@@ -297,6 +297,25 @@ def refresh_day(d: date) -> dict:
     except Exception as exc:  # noqa: BLE001
         out["errors"].append(f"líneas de partido ESPN: {exc}")
 
+    # Respaldo SportsGameOdds para spread/total si ESPN falló o faltan partidos por iniciar
+    if key("SGO_API_KEY") and d >= today_local():
+        sched = storage.query("SELECT home, away FROM schedule WHERE game_date = ?", (d.isoformat(),))
+        pending_home = {h for h in sched["home"] if h not in started} if not sched.empty else set()
+        have_gl = storage.query("SELECT home FROM game_lines WHERE date = ?", (d.isoformat(),))
+        covered_home = set(have_gl["home"]) if not have_gl.empty else set()
+        if pending_home - covered_home:
+            st_gl = storage.get_meta(f"sgo_gl_state_{d.isoformat()}") or {}
+            if _age_min(st_gl.get("at")) >= 45:
+                try:
+                    gl_sgo = op.fetch_sgo_game_lines(d)
+                    if started and not gl_sgo.empty:
+                        gl_sgo = gl_sgo[~(gl_sgo["home"].isin(started) | gl_sgo["away"].isin(started))]
+                    out["game_lines"] += storage.upsert_df("game_lines", gl_sgo)
+                    storage.set_meta(f"sgo_gl_state_{d.isoformat()}", {"at": iso_now(), "n": len(gl_sgo)})
+                except Exception as exc:  # noqa: BLE001
+                    out["errors"].append(f"líneas de partido SportsGameOdds: {exc}")
+                    storage.set_meta(f"sgo_gl_state_{d.isoformat()}", {"at": iso_now(), "n": 0})
+
     frames = []
     try:
         off, url = injury_pdf.fetch_official(d)
