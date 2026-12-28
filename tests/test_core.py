@@ -610,3 +610,60 @@ def test_espn_pausa_y_respaldo_sgo(monkeypatch):
     res = tracker.day_status(t_iso)
     assert res["rows"][0]["result"] == "WIN"
     assert res["rows"][0]["actual"] == 22.0
+
+
+def test_arbitros_ciudades_dvp_coherencia_y_scope():
+    """Arbitros NBA por ciudad (sin G-League), DvP anti-fuga, PTS>=3*3PM y Resultados completos."""
+    import numpy as np
+    import pandas as pd
+    from backend import journal, storage, tracker
+    from backend.model import features, sim
+    from backend.sources import referees
+
+    html = """
+    <table>
+      <tr><td>New Orleans @ Toronto</td><td>James Capers (#19)</td><td>John Butler (#30)</td><td>Eric Lewis (#42)</td></tr>
+      <tr><td>Golden State @ Phoenix</td><td>Tyler Ford (#39)</td><td>Ashley Moyer-Gleich (#13)</td><td>John Conley (#56)</td></tr>
+      <tr><td>Windy City @ Greensboro</td><td>Biniam Maru (#45)</td><td>Ajay Gonnelli (#62)</td><td>Shem Rivera (#55)</td></tr>
+      <tr><td>Salt Lake City @ Oklahoma City</td><td>Agon Abazi (#7)</td><td>Erica Parker (#49)</td><td>Lars Murray (#35)</td></tr>
+    </table>
+    """
+    parsed = referees.parse_assignments_html(html)
+    assert {(r["away"], r["home"]) for r in parsed} == {("NOP", "TOR"), ("GSW", "PHX")}
+
+    import make_demo_data
+    make_demo_data.main(D)
+    h = features.load_history(D)
+    pos_df = storage.query("SELECT * FROM players")
+    pos_map = dict(zip(pos_df["player_id"], pos_df["position"]))
+    dvp = features.dvp_profiles(h, pos_map)
+    if pos_map:
+        assert dvp and all(0.93 <= v["pts"] <= 1.07 for v in dvp.values())
+
+    # Coherencia física del simulador: PTS >= 3 * 3PM en todas las iteraciones
+    cur = pd.DataFrame({
+        "min": [30.0] * 10, "fga": [15] * 10, "fg3a": [9] * 10, "fg3m": [4] * 10,
+        "fta": [2] * 10, "pts": [16] * 10, "reb": [4] * 10, "ast": [3] * 10,
+    })
+    sr = sim.simulate_player(
+        date_iso=D.isoformat(), player_id=77, cur=cur, prev=None,
+        proj_by_stat={"pts": 15.0, "reb": 4.0, "ast": 3.0, "fg3m": 4.0},
+        min_s=30.0, min_l5=30.0, min_l10=30.0, min_sd=2.0, n_sims=5000,
+    )
+    assert np.all(sr["draws"]["PTS"] >= 3.0 * sr["draws"]["3PM"])
+
+    # Scope 'all' y 'other' devuelven JUSTO desde pick_log junto con top_log
+    t_iso = D.isoformat()
+    storage.execute("DELETE FROM pick_log WHERE date = ?", (t_iso,))
+    storage.execute("DELETE FROM top_log WHERE date = ?", (t_iso,))
+    storage.execute(
+        "INSERT OR REPLACE INTO pick_log (date, pick_id, player_id, player, team, opp, market, side, line, odds_dec, book, p_model, p_precal, p_market, conf, tier, risk, consistent, logged_at, mode, parlay_score, is_real_alt, start_utc, result, actual) "
+        "VALUES (?, 'pl-justo-1', 501, 'Bench Guy', 'LAL', 'BOS', 'PTS', 'OVER', 10.5, 1.9, 'draftkings', 51.0, 51.0, 50.0, 48.0, 'JUSTO', 'BAJO', 0, '2026-12-28', 'derecha', NULL, NULL, '2099-01-01T00:00:00Z', 'WIN', 12.0)",
+        (t_iso,),
+    )
+    h_all = tracker.history(3650, mode="all", scope="all")
+    h_oth = tracker.history(3650, mode="all", scope="other")
+    assert h_all["overall"]["n"] >= 1 and h_all["by_scope"]["other"]["n"] >= 1
+    assert h_oth["overall"]["n"] >= 1
+    st_oth = tracker.day_status(t_iso, mode="all", scope="other")
+    assert any(r["pick_id"] == "pl-justo-1" for r in st_oth["rows"])

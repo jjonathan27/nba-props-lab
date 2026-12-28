@@ -383,6 +383,64 @@ def safe_mean(x) -> float:
     return float(np.nanmean(x)) if x.size else float("nan")
 
 
+def pos_bucket(pos: str | None) -> str | None:
+    """Agrupa posiciones en G / F / C para Defense vs Position (DvP)."""
+    s = str(pos or "").strip().upper()
+    if not s:
+        return None
+    if s.startswith("C"):
+        return "C"
+    if s.startswith(("PF", "SF", "F")):
+        return "F"
+    if s.startswith(("PG", "SG", "G")):
+        return "G"
+    return None
+
+
+def dvp_profiles(h: History, pos_map: dict[int, str]) -> dict[tuple[str, str], dict]:
+    """Defensa rival por posición (DvP) por cada 36 min, estrictamente con game_date < D."""
+    pg = h.pg
+    if pg.empty or not pos_map:
+        return {}
+    assert (pg["game_date"] < h.D).all()
+    bucket_map = {int(pid): pos_bucket(pos) for pid, pos in pos_map.items()}
+    df = pg[pg["season"] == h.season].copy()
+    if df.empty or df["game_id"].nunique() < 30:
+        df = pg.copy()
+    df["role"] = df["player_id"].astype(int).map(bucket_map)
+    df = df[df["role"].notna() & (df["min"] > 0)]
+    if df.empty:
+        return {}
+    stats = ("pts", "reb", "ast", "fg3m")
+    # Promedio de liga por posición (por 36 minutos)
+    lg_grp = df.groupby("role")[["min", *stats]].sum()
+    lg_rate: dict[tuple[str, str], float] = {}
+    for role, row in lg_grp.iterrows():
+        m_tot = max(float(row["min"]), 1.0)
+        for st in stats:
+            lg_rate[(str(role), st)] = 36.0 * float(row[st]) / m_tot
+
+    out: dict[tuple[str, str], dict] = {}
+    grp = df.groupby(["opp", "role"])[["min", *stats]].sum()
+    gp_cnt = df.groupby(["opp", "role"])["game_id"].nunique()
+    for (opp, role), row in grp.iterrows():
+        m_tot = max(float(row["min"]), 1.0)
+        gp_r = int(gp_cnt.loc[(opp, role)])
+        w = gp_r / (gp_r + 25.0)
+        entry: dict = {"n": gp_r}
+        for st in stats:
+            lg_r = lg_rate.get((str(role), st), 0.0)
+            if lg_r <= 0.05:
+                entry[st] = 1.0
+                continue
+            tm_r = 36.0 * float(row[st]) / m_tot
+            raw_ratio = tm_r / lg_r
+            factor = 1.0 + w * (raw_ratio - 1.0)
+            entry[st] = round(float(max(0.93, min(1.07, factor))), 4)
+        out[(str(opp), str(role))] = entry
+    return out
+
+
 def opening_lines(date_iso: str) -> dict:
     """Primera línea capturada del día por (jugador, estadística): mediana de las casas en la
     primera descarga. Sirve para medir cuánto movieron la línea los libros."""

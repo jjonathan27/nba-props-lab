@@ -1,15 +1,20 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { TrackMode } from "../types";
-import { api, arrow, shortDate, SIDE_TXT, sideText, TIER_TXT } from "../lib";
+import { api, arrow, shortDate, SIDE_TXT, sideText, TIER_TXT, tierCls } from "../lib";
 import { TeamTag } from "./PickRow";
 import { Score, trackBadge, useTracker } from "./Tracker";
+
+type Scope = "all" | "top" | "other";
+type StatusFilter = "ALL" | "WIN" | "LOSS" | "PENDING";
 
 interface Agg { n: number; wins: number; losses: number; hit: number | null; expected: number | null; profit: number }
 interface Hist {
   days: number;
   mode?: string;
+  scope?: Scope;
   overall: Agg | null;
   by_mode?: Record<TrackMode, Agg | null>;
+  by_scope?: Record<Scope, Agg | null>;
   pending_by_mode?: Record<TrackMode, number>;
   by: Record<string, ({ key: string } & Agg)[]>;
   daily: ({ date: string; pending: number } & Agg)[];
@@ -21,18 +26,25 @@ const MODE_TABS: ["all" | TrackMode, string][] = [
   ["parlay_baja", "Líneas bajas (1.30+)"],
 ];
 
+const SCOPE_TABS: [Scope, string][] = [
+  ["all", "Todo el modelo"],
+  ["top", "Principales"],
+  ["other", "Otros (Regular)"],
+];
+
 const BREAKDOWN = ["Modo", "Nivel", "Estadística", "Tipo", "Posición en la lista", "Pick de piso"];
 
-/** Resultados independientes para Derechas y Líneas bajas (1.30+). */
+/** Resultados completos: muestra todo lo que arrojó el modelo (principales y otros). */
 export default function Results({ today }: { today: string }) {
   const [hist, setHist] = useState<Hist | null>(null);
   const [days, setDays] = useState(30);
   const [mode, setMode] = useState<"all" | TrackMode>("all");
+  const [scope, setScope] = useState<Scope>("all");
   const [sel, setSel] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    api<Hist>(`/api/tracker/history?days=${days}&mode=${mode}`).then((h) => {
+    api<Hist>(`/api/tracker/history?days=${days}&mode=${mode}&scope=${scope}`).then((h) => {
       setHist(h);
       setSel((cur) => {
         const hasRows = cur != null && h.daily.some((d) => d.date === cur && (d.wins + d.losses + d.pending) > 0);
@@ -44,7 +56,7 @@ export default function Results({ today }: { today: string }) {
         );
       });
     }).catch((e) => setErr((e as Error).message));
-  }, [days, mode, today]);
+  }, [days, mode, scope, today]);
 
   const o = hist?.overall;
   const dates = [...new Set([today, ...(hist?.daily.map((d) => d.date) ?? [])])];
@@ -56,22 +68,56 @@ export default function Results({ today }: { today: string }) {
         <ModeSummaryCard title="Derechas (líneas estándar)" agg={hist?.by_mode?.derecha ?? null} pending={hist?.pending_by_mode?.derecha ?? 0} active={mode === "derecha"} onClick={() => setMode(mode === "derecha" ? "all" : "derecha")} tone="sky" />
         <ModeSummaryCard title="Líneas bajas (1.30+ para Parlays)" agg={hist?.by_mode?.parlay_baja ?? null} pending={hist?.pending_by_mode?.parlay_baja ?? 0} active={mode === "parlay_baja"} onClick={() => setMode(mode === "parlay_baja" ? "all" : "parlay_baja")} tone="emerald" />
       </div>
+
+      {/* comparativa rápida: Principales vs Otros (Regular) vs Todo */}
+      <div className="grid gap-2 md:grid-cols-3">
+        {([
+          ["all", "Todo el modelo", hist?.by_scope?.all ?? null],
+          ["top", "Principales (Recomendados)", hist?.by_scope?.top ?? null],
+          ["other", "Otros picks (Regular)", hist?.by_scope?.other ?? null],
+        ] as [Scope, string, Agg | null][]).map(([sk, lbl, a]) => (
+          <button key={sk} onClick={() => setScope(sk)}
+            className={`card flex items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs transition ${
+              scope === sk ? "border-sky-400/60 bg-sky-500/10 text-white" : "text-slate-300 hover:border-white/20"
+            }`}>
+            <span className="font-semibold">{lbl}</span>
+            {a ? (
+              <span className="flex items-center gap-2 font-mono">
+                <span>{a.wins}-{a.losses}</span>
+                <b className="text-white">{a.hit ?? "—"}%</b>
+                <span className={a.profit >= 0 ? "text-emerald-300" : "text-rose-300"}>
+                  {a.profit > 0 ? "+" : ""}{a.profit.toFixed(1)}u
+                </span>
+              </span>
+            ) : <span className="text-slate-500">—</span>}
+          </button>
+        ))}
+      </div>
+
       {mode === "parlay_baja" && (
         <div className="rounded-xl border border-emerald-400/20 bg-emerald-500/5 px-4 py-2 text-xs text-slate-300">
-          El seguimiento independiente de <b className="text-emerald-200">Líneas bajas (1.30+)</b> comenzó el 23 dic; las fechas anteriores solo guardaban Derechas.
+          El seguimiento de <b className="text-emerald-200">Líneas bajas (1.30+)</b> comenzó el 23 dic (principales) y desde hoy guarda <b className="text-emerald-200">todas las líneas bajas reales</b> en Resultados.
         </div>
       )}
 
       <div className="card flex flex-wrap items-center gap-4 px-5 py-4">
-        <div>
+        <div className="flex flex-col gap-1.5">
           <div className="text-sm font-bold text-white">
-            {mode === "all" ? "Todos los picks" : mode === "derecha" ? "Solo Derechas" : "Solo Líneas bajas (1.30+)"} · últimos {days} días
+            {mode === "all" ? "Todos los modos" : mode === "derecha" ? "Solo Derechas" : "Solo Líneas bajas (1.30+)"} · {SCOPE_TABS.find((x) => x[0] === scope)?.[1]} · {days} días
           </div>
-          <div className="mt-1 flex rounded-full border border-navy-700 p-0.5 text-xs font-semibold w-fit">
-            {MODE_TABS.map(([k, lbl]) => (
-              <button key={k} onClick={() => setMode(k)}
-                className={`rounded-full px-3 py-1 transition ${mode === k ? "bg-sky-400 text-navy-950" : "text-slate-300 hover:text-white"}`}>{lbl}</button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex rounded-full border border-navy-700 p-0.5 text-xs font-semibold w-fit">
+              {MODE_TABS.map(([k, lbl]) => (
+                <button key={k} onClick={() => setMode(k)}
+                  className={`rounded-full px-3 py-1 transition ${mode === k ? "bg-sky-400 text-navy-950" : "text-slate-300 hover:text-white"}`}>{lbl}</button>
+              ))}
+            </div>
+            <div className="flex rounded-full border border-navy-700 p-0.5 text-xs font-semibold w-fit">
+              {SCOPE_TABS.map(([k, lbl]) => (
+                <button key={k} onClick={() => setScope(k)}
+                  className={`rounded-full px-3 py-1 transition ${scope === k ? "bg-indigo-400 text-navy-950" : "text-slate-300 hover:text-white"}`}>{lbl}</button>
+              ))}
+            </div>
           </div>
         </div>
         <div className="ml-auto flex items-center gap-5">
@@ -107,7 +153,7 @@ export default function Results({ today }: { today: string }) {
             );
           })}
         </div>
-        {sel && <DayDetail date={sel} today={today} mode={mode} />}
+        {sel && <DayDetail date={sel} today={today} mode={mode} scope={scope} />}
       </div>
 
       {hist?.overall && (
@@ -156,8 +202,28 @@ function ModeSummaryCard({
   );
 }
 
-function DayDetail({ date, today, mode }: { date: string; today: string; mode: "all" | TrackMode }) {
-  const { day } = useTracker(date, `${date}-${mode}`, mode);
+function DayDetail({ date, today, mode, scope }: { date: string; today: string; mode: "all" | TrackMode; scope: Scope }) {
+  const { day } = useTracker(date, `${date}-${mode}-${scope}`, mode, scope);
+  const [q, setQ] = useState("");
+  const [st, setSt] = useState<StatusFilter>("ALL");
+  const [limit, setLimit] = useState(60);
+
+  useEffect(() => { setLimit(60); }, [date, mode, scope, q, st]);
+
+  const rows = useMemo(() => {
+    const qq = q.trim().toLowerCase();
+    return (day?.rows ?? []).filter((r) => {
+      if (qq && !r.player.toLowerCase().includes(qq) && !r.team.toLowerCase().includes(qq) && !r.opp.toLowerCase().includes(qq) && !r.market_label.toLowerCase().includes(qq)) {
+        return false;
+      }
+      const res = r.result ?? r.live_result;
+      if (st === "WIN" && res !== "WIN") return false;
+      if (st === "LOSS" && res !== "LOSS") return false;
+      if (st === "PENDING" && res != null) return false;
+      return true;
+    });
+  }, [day, q, st]);
+
   if (!day) return <div className="card p-6 text-sm text-slate-400">Cargando…</div>;
   if (!day.rows.length) return (
     <div className="card p-6 text-sm text-slate-400">
@@ -165,23 +231,38 @@ function DayDetail({ date, today, mode }: { date: string; today: string; mode: "
         : "Ese día no se guardaron picks en este filtro."}
     </div>
   );
+  const shown = rows.slice(0, limit);
   return (
-    <div className="card flex flex-col gap-2 p-4">
-      <div className="flex items-center gap-2">
+    <div className="card flex flex-col gap-2.5 p-4">
+      <div className="flex flex-wrap items-center gap-2">
         <div className="font-bold text-white">{date === today ? "Hoy" : date}</div>
+        <span className="text-xs text-slate-400">{day.rows.length} picks</span>
         <div className="ml-auto"><Score c={day.counts} /></div>
       </div>
-      {day.rows.map((r) => {
+      <div className="flex flex-wrap items-center gap-2">
+        <input className="input w-full sm:w-56 py-1.5 text-xs" placeholder="Buscar jugador, equipo o stat…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <div className="flex rounded-full border border-navy-700 p-0.5 text-[11px] font-semibold">
+          {([["ALL", "Todos"], ["WIN", "Ganados"], ["LOSS", "Perdidos"], ["PENDING", "Pend."]] as [StatusFilter, string][]).map(([k, lbl]) => (
+            <button key={k} onClick={() => setSt(k)}
+              className={`rounded-full px-2.5 py-0.5 transition ${st === k ? "bg-sky-400/20 text-sky-200" : "text-slate-400 hover:text-white"}`}>{lbl}</button>
+          ))}
+        </div>
+        <span className="ml-auto text-[11px] text-slate-500">Mostrando {shown.length} de {rows.length}</span>
+      </div>
+      {shown.map((r) => {
         const b = trackBadge(r);
         return (
-          <div key={r.pick_id} className="flex flex-wrap items-center gap-2 rounded-lg bg-navy-850 px-3 py-2 text-sm">
-            <span className="w-6 text-right text-xs text-slate-500">{r.rank}</span>
+          <div key={`${r.mode ?? "d"}-${r.pick_id}`} className="flex flex-wrap items-center gap-2 rounded-lg bg-navy-850 px-3 py-2 text-sm">
+            <span className="w-7 text-right text-xs text-slate-500">{r.rank}</span>
             <TeamTag t={r.team} />
             {mode === "all" && (
               <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${r.mode === "parlay_baja" ? "bg-emerald-400/15 text-emerald-300" : "bg-sky-400/15 text-sky-300"}`}>
                 {r.mode === "parlay_baja" ? "1.30+" : "Derecha"}
               </span>
             )}
+            <span className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${tierCls(r.tier)}`}>
+              {r.tier === "ÉLITE" ? "Muy rec." : r.tier === "SÓLIDO" ? "Rec." : "Regular"}
+            </span>
             <span className="min-w-0 flex-1 truncate">
               <span className="font-semibold text-white">{r.player}</span>{" "}
               <span className={`font-semibold ${sideText(r.side)}`}>{arrow(r.side)} {SIDE_TXT[r.side]} {r.line}</span>{" "}
@@ -194,6 +275,11 @@ function DayDetail({ date, today, mode }: { date: string; today: string; mode: "
           </div>
         );
       })}
+      {rows.length > shown.length && (
+        <button className="btn self-center text-xs" onClick={() => setLimit((n) => n + 100)}>
+          Mostrar más ({rows.length - shown.length} restantes)
+        </button>
+      )}
     </div>
   );
 }

@@ -119,7 +119,7 @@ def _compute_day_bytes(D) -> bytes:
         _state["cache"][ck] = result
         _state["json_cache"][ck] = raw
         try:  # diario: guarda la foto de los picks antes de que empiecen los partidos
-            journal.log_picks(iso, result["picks"])
+            journal.log_picks(iso, result["picks"], result.get("parlay_picks"))
             if D >= today_local():
                 tracker.snapshot(iso, result["picks"], result.get("parlay_picks"))
         except Exception:  # noqa: BLE001
@@ -454,20 +454,20 @@ def settings_keys(payload: dict = Body(...)):
 
 
 @app.get("/api/tracker")
-def tracker_day(date: str = Query(None), mode: str = Query("all")):
+def tracker_day(date: str = Query(None), mode: str = Query("all"), scope: str = Query("top")):
     """Picks guardados del día (Derechas y/o Líneas bajas 1.30+) con su estado en vivo."""
     m = None if mode == "all" else mode
-    return JSONResponse(_clean(tracker.day_status(parse_date(date).isoformat(), mode=m)))
+    return JSONResponse(_clean(tracker.day_status(parse_date(date).isoformat(), mode=m, scope=scope)))
 
 
 @app.get("/api/tracker/history")
-def tracker_history(days: int = Query(30), mode: str = Query("all")):
+def tracker_history(days: int = Query(30), mode: str = Query("all"), scope: str = Query("top")):
     try:
         tracker.grade_past()
     except Exception:  # noqa: BLE001
         traceback.print_exc()
     m = None if mode == "all" else mode
-    return JSONResponse(_clean(tracker.history(days, mode=m)))
+    return JSONResponse(_clean(tracker.history(days, mode=m, scope=scope)))
 
 
 @app.get("/api/journal")

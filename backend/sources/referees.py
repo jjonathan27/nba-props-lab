@@ -96,11 +96,33 @@ def _extract_page_date(page_html: str) -> date | None:
     return None
 
 
+_CITY_TO_TRI: dict[str, str] = {
+    "atlanta": "ATL", "boston": "BOS", "brooklyn": "BKN", "charlotte": "CHA",
+    "chicago": "CHI", "cleveland": "CLE", "dallas": "DAL", "denver": "DEN",
+    "detroit": "DET", "golden state": "GSW", "houston": "HOU", "indiana": "IND",
+    "l.a. clippers": "LAC", "la clippers": "LAC", "los angeles clippers": "LAC",
+    "l.a. lakers": "LAL", "la lakers": "LAL", "los angeles lakers": "LAL",
+    "memphis": "MEM", "miami": "MIA", "milwaukee": "MIL", "minnesota": "MIN",
+    "new orleans": "NOP", "new york": "NYK", "oklahoma city": "OKC",
+    "orlando": "ORL", "philadelphia": "PHI", "phoenix": "PHX", "portland": "POR",
+    "sacramento": "SAC", "san antonio": "SAS", "toronto": "TOR", "utah": "UTA",
+    "washington": "WAS",
+}
+
+
+def _nba_team_from_cell(txt: str) -> str | None:
+    key = re.sub(r"\s+", " ", str(txt or "")).strip().lower()
+    if key in _CITY_TO_TRI:
+        return _CITY_TO_TRI[key]
+    return team_tri(txt)
+
+
 def parse_assignments_html(page_html: str) -> list[dict]:
-    """Parser puro de las tablas de official.nba.com/referee-assignments/."""
+    """Parser puro de las tablas de official.nba.com/referee-assignments/ (solo juegos NBA)."""
     if not page_html:
         return []
     out: list[dict] = []
+    seen: set[tuple[str, str]] = set()
     for row_html in re.findall(r"<tr[^>]*>(.*?)</tr>", page_html, flags=re.S | re.I):
         cells = [_clean_cell(c) for c in re.findall(r"<td[^>]*>(.*?)</td>", row_html, flags=re.S | re.I)]
         if len(cells) < 3:
@@ -109,10 +131,11 @@ def parse_assignments_html(page_html: str) -> list[dict]:
         m = re.match(r"(.+?)\s*@\s*(.+)", matchup)
         if not m:
             continue
-        away = team_tri(m.group(1).strip())
-        home = team_tri(m.group(2).strip())
-        if not away or not home:
+        away = _nba_team_from_cell(m.group(1).strip())
+        home = _nba_team_from_cell(m.group(2).strip())
+        if not away or not home or away == home or (away, home) in seen:
             continue
+        seen.add((away, home))
         crew_chief = cells[1] if len(cells) > 1 else ""
         referee = cells[2] if len(cells) > 2 else ""
         umpire = cells[3] if len(cells) > 3 else ""

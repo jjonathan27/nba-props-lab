@@ -16,12 +16,17 @@ export interface TrackDay {
   counts_by_mode?: Record<TrackMode, Record<string, number>>;
 }
 
-/** Seguimiento de los picks recomendados (Derechas y Líneas bajas 1.30+). */
-export function useTracker(date: string, refreshKey: unknown, mode: "all" | TrackMode = "all") {
+/** Seguimiento de los picks (principales, otros o todo el modelo). */
+export function useTracker(
+  date: string,
+  refreshKey: unknown,
+  mode: "all" | TrackMode = "all",
+  scope: "top" | "all" | "other" = "top",
+) {
   const [day, setDay] = useState<TrackDay | null>(null);
   const load = useCallback(
-    () => api<TrackDay>(`/api/tracker?date=${date}&mode=${mode}`).then(setDay).catch(() => {}),
-    [date, mode],
+    () => api<TrackDay>(`/api/tracker?date=${date}&mode=${mode}&scope=${scope}`).then(setDay).catch(() => {}),
+    [date, mode, scope],
   );
   useEffect(() => { load(); }, [load, refreshKey]);
   useEffect(() => {

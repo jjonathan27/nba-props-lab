@@ -116,6 +116,10 @@ def init_db() -> None:
             ("top_log", "score REAL"),
             ("top_log", "mode TEXT DEFAULT 'derecha'"),
             ("top_log", "parlay_score REAL"),
+            ("pick_log", "mode TEXT DEFAULT 'derecha'"),
+            ("pick_log", "parlay_score REAL"),
+            ("pick_log", "is_real_alt INTEGER"),
+            ("pick_log", "start_utc TEXT"),
         ):
             try:  # migración segura de bases viejas (sin borrar datos)
                 con.execute(f"ALTER TABLE {table} ADD COLUMN {col}")

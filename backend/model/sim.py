@@ -42,10 +42,10 @@ def _beta_rate(rng: np.random.Generator, mean_p: float, strength: float, n: int)
     return rng.beta(a, b, size=n)
 
 
-def _overdispersion(vals: np.ndarray, market: str) -> float:
-    """Razón varianza/media condicional (ya descontada la variación de minutos/ritmo)."""
-    prior_map = {"PTS": 1.45, "REB": 1.30, "AST": 1.35, "3PM": 1.22}
-    prior = prior_map.get(market, 1.35)
+def _cond_overdispersion(vals: np.ndarray, min_arr: np.ndarray, market: str) -> float:
+    """Razón varianza/media condicional (descuenta la varianza ya aportada por minutos y ritmo)."""
+    prior_map = {"PTS": 1.25, "REB": 1.15, "AST": 1.20, "3PM": 1.10}
+    prior = prior_map.get(market, 1.18)
     n = len(vals)
     if n < 3:
         return prior
@@ -53,7 +53,12 @@ def _overdispersion(vals: np.ndarray, market: str) -> float:
     if m <= 0.3:
         return prior
     v = float(np.nanvar(vals, ddof=1))
-    emp = _clip(v / m, 1.02, 3.2)
+    min_cv_src = (
+        float(np.nanstd(min_arr, ddof=1) / max(float(np.nanmean(min_arr)), 1.0))
+        if len(min_arr) >= 3 else 0.12
+    )
+    var_cond = max(m * 1.02, v - (m ** 2) * (min_cv_src ** 2 + 0.045 ** 2))
+    emp = _clip(var_cond / m, 1.02, 2.4)
     w = n / (n + 10.0)
     return w * emp + (1.0 - w) * prior
 
@@ -179,15 +184,20 @@ def simulate_player(
     p_2p = _clip((fg2m_est + 25.0 * 0.52) / (fg2a_tot + 25.0), 0.34, 0.72)
 
     mu_fga = np.maximum(0.2, r_fga * sim_min * env_pace * f_fat)
-    sim_fga = np.rint(_gamma_poisson(rng, mu_fga, 1.35)).astype(int)
+    sim_fga = np.rint(_gamma_poisson(rng, mu_fga, 1.18)).astype(int)
     p_share_3 = _beta_rate(rng, share_3, 24.0, N)
     sim_fg3a = rng.binomial(sim_fga, p_share_3)
     sim_fg2a = np.maximum(0, sim_fga - sim_fg3a)
 
     mu_fta = np.maximum(0.05, r_fta * sim_min * env_pace * ref_foul_factor)
-    sim_fta = np.rint(_gamma_poisson(rng, mu_fta, 1.50)).astype(int)
+    sim_fta = np.rint(_gamma_poisson(rng, mu_fta, 1.25)).astype(int)
 
-    p_3p_draw = _beta_rate(rng, p_3p, 35.0, N)
+    # Ajusta suavemente la tasa de 3P antes de simular para que 3PM sea coherente con PTS
+    target_3pm = max(0.05, proj_by_stat.get("fg3m", r_fga * share_3 * min_mu * p_3p) * haircut_ratio)
+    exp_3pm = max(0.05, r_fga * share_3 * min_mu * pace_factor * f_fat * p_3p)
+    p_3p_eff = _clip(p_3p * _clip(target_3pm / exp_3pm, 0.78, 1.25), 0.06, 0.58)
+
+    p_3p_draw = _beta_rate(rng, p_3p_eff, 35.0, N)
     p_2p_draw = _beta_rate(rng, p_2p, 40.0, N)
     p_ft_draw = _beta_rate(rng, p_ft, 30.0, N)
 
@@ -203,25 +213,17 @@ def simulate_player(
     pts_scaled = np.maximum(0.0, sim_pts_raw * pts_scale)
     pts_floor = np.floor(pts_scaled)
     sim_pts = pts_floor + (rng.random(N) < (pts_scaled - pts_floor)).astype(float)
+    # Coherencia física garantizada: PTS >= 3 * 3PM en cada iteración
+    sim_pts = np.maximum(sim_pts, 3.0 * sim_fg3m)
 
-    # Triples: si difiere mucho de la proyección contextual de 3PM, mezcla suave preservando conteos discretos
-    target_3pm = max(0.05, proj_by_stat.get("fg3m", float(sim_fg3m.mean())) * haircut_ratio)
-    raw_3pm_mean = max(float(sim_fg3m.mean()), 0.1)
-    scale_3 = _clip(target_3pm / raw_3pm_mean, 0.75, 1.30)
-    if abs(scale_3 - 1.0) > 0.06:
-        # Ajuste coherente en la tasa de 3PM manteniendo dependencia con minutos y ritmo
-        mu_3 = np.maximum(0.02, target_3pm * min_ratio * (env_pace / max(float(env_pace.mean()), 0.5)))
-        od_3 = _overdispersion(src["fg3m"].to_numpy(dtype=float), "3PM")
-        sim_fg3m = _gamma_poisson(rng, mu_3, od_3)
-
-    # Rebotes y asistencias con Gamma-Poisson acoplados a minutos, ritmo y entorno de anotación
+    # Rebotes y asistencias con Gamma-Poisson condicional acoplados a minutos, ritmo y entorno
     target_reb = max(0.1, proj_by_stat.get("reb", rate("reb", 0.12) * min_mu) * haircut_ratio)
-    od_reb = _overdispersion(src["reb"].to_numpy(dtype=float), "REB")
+    od_reb = _cond_overdispersion(src["reb"].to_numpy(dtype=float), min_arr, "REB")
     mu_reb = np.maximum(0.05, target_reb * min_ratio * (env_pace / max(float(env_pace.mean()), 0.5)))
     sim_reb = _gamma_poisson(rng, mu_reb, od_reb)
 
     target_ast = max(0.1, proj_by_stat.get("ast", rate("ast", 0.10) * min_mu) * haircut_ratio)
-    od_ast = _overdispersion(src["ast"].to_numpy(dtype=float), "AST")
+    od_ast = _cond_overdispersion(src["ast"].to_numpy(dtype=float), min_arr, "AST")
     env_ast = (env_pace * np.sqrt(env_score))
     mu_ast = np.maximum(0.05, target_ast * min_ratio * (env_ast / max(float(env_ast.mean()), 0.5)))
     sim_ast = _gamma_poisson(rng, mu_ast, od_ast)

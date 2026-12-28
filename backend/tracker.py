@@ -11,6 +11,7 @@ import pandas as pd
 from . import storage
 from .common import cached_json, http_get, is_host_paused, iso_now, norm_name, season_for, team_tri, today_local
 from .config import key
+from .config import MARKET_LABELS
 from .sources import odds_providers as op
 from .sources.espn import scoreboard
 from .sources.espn_history import SUMMARY, parse_summary
@@ -19,6 +20,7 @@ STAT = {"PTS": "pts", "REB": "reb", "AST": "ast", "3PM": "fg3m", "PRA": "pra", "
 RISK_ORDER = {"BAJO": 0, "MEDIO": 1, "ALTO": 2}
 MODES = ("derecha", "parlay_baja")
 MODE_LABELS = {"derecha": "Derechas", "parlay_baja": "Líneas bajas (1.30+)"}
+SCOPES = ("top", "other", "all")
 
 
 # ------------------------------------------------------------------ selección
@@ -207,15 +209,67 @@ def _counts_for(items: list[dict]) -> dict:
     }
 
 
-def day_status(date_iso: str, mode: str | None = None) -> dict:
-    rows = storage.query("SELECT * FROM top_log WHERE date = ? ORDER BY mode, rank", (date_iso,))
+def _load_scope_rows(where_sql: str, params: tuple, scope: str) -> pd.DataFrame:
+    """Combina top_log (principales) y pick_log (todo el modelo) según scope."""
+    top_df = storage.query(f"SELECT * FROM top_log {where_sql}", params)
+    if not top_df.empty:
+        if "mode" not in top_df.columns:
+            top_df["mode"] = "derecha"
+        top_df["mode"] = top_df["mode"].fillna("derecha")
+        if "score" not in top_df.columns:
+            top_df["score"] = top_df["conf"]
+        top_df["score"] = top_df["score"].fillna(top_df["conf"])
+        top_df["_src"] = "top_log"
+    if scope == "top":
+        return top_df
+    pl_df = storage.query(f"SELECT * FROM pick_log {where_sql}", params)
+    if not pl_df.empty:
+        if "mode" not in pl_df.columns:
+            pl_df["mode"] = "derecha"
+        pl_df["mode"] = pl_df["mode"].fillna("derecha")
+        pl_df["market_label"] = pl_df["market"].map(MARKET_LABELS).fillna(pl_df["market"])
+        pl_df["line_source"] = "mercado"
+        pl_df["risks"] = "[]"
+        pl_df["score"] = pl_df["p_model"]
+        pl_df["rank"] = 0
+        pl_df["late"] = 0
+        pl_df["frozen"] = 0
+        pl_df["inflated"] = 0
+        pl_df["floor_pick"] = (pl_df["mode"] == "parlay_baja").astype(int)
+        if "parlay_score" not in pl_df.columns:
+            pl_df["parlay_score"] = None
+        if "start_utc" not in pl_df.columns:
+            pl_df["start_utc"] = None
+        pl_df["_src"] = "pick_log"
+    if top_df.empty and pl_df.empty:
+        return top_df
+    if top_df.empty:
+        merged = pl_df.copy()
+    elif pl_df.empty:
+        merged = top_df.copy()
+    else:
+        # top_log tiene prioridad sobre pick_log para no duplicar (date, pick_id)
+        common_cols = sorted(set(top_df.columns) | set(pl_df.columns))
+        merged = pd.concat([top_df.reindex(columns=common_cols), pl_df.reindex(columns=common_cols)], ignore_index=True)
+        merged = merged.drop_duplicates(["date", "pick_id"], keep="first")
+    if scope == "other":
+        merged = merged[merged["tier"] == "JUSTO"].copy()
+    return merged
+
+
+def day_status(date_iso: str, mode: str | None = None, scope: str = "top") -> dict:
+    sc = scope if scope in SCOPES else "top"
+    rows = _load_scope_rows("WHERE date = ?", (date_iso,), sc)
     empty_counts = {"ganados": 0, "perdidos": 0, "en_juego": 0, "pendientes": 0, "empates": 0}
     if rows.empty:
-        return {"date": date_iso, "rows": [], "counts": empty_counts,
+        return {"date": date_iso, "mode": mode or "all", "scope": sc, "rows": [], "counts": empty_counts,
                 "counts_by_mode": {"derecha": dict(empty_counts), "parlay_baja": dict(empty_counts)}}
-    if "mode" not in rows.columns:
-        rows["mode"] = "derecha"
     rows["mode"] = rows["mode"].fillna("derecha")
+    if sc == "top":
+        rows = rows.sort_values(["mode", "rank"], ascending=[True, True]).copy()
+    else:
+        rows = rows.sort_values(["mode", "p_model", "score"], ascending=[True, False, False]).copy()
+        rows["rank"] = rows.groupby("mode").cumcount() + 1
 
     d = date.fromisoformat(date_iso)
     pending = rows["result"].isna().any()
@@ -246,13 +300,15 @@ def day_status(date_iso: str, mode: str | None = None) -> dict:
                 sgo_pg = pd.DataFrame(sgo_rows) if sgo_rows else pd.DataFrame()
             except Exception as exc:  # noqa: BLE001
                 errors.append(f"resultados SGO: {exc}")
-    all_out, updates = [], []
+    all_out, updates_top, updates_pl = [], [], []
     for r in rows.to_dict("records"):
         for k in ("result", "actual", "parlay_score"):
             if k in r and isinstance(r[k], float) and np.isnan(r[k]):
                 r[k] = None
+        src_tbl = r.pop("_src", "top_log")
         r["mode"] = r.get("mode") or "derecha"
-        r["risks"] = json.loads(r["risks"] or "[]")
+        raw_risks = r.get("risks")
+        r["risks"] = json.loads(raw_risks) if isinstance(raw_risks, str) and raw_risks.startswith("[") else []
         r["state"], r["detail"] = ("final", "") if r["result"] else ("pre", "")
         if r["result"] is None:
             if d < today_local():
@@ -305,26 +361,37 @@ def day_status(date_iso: str, mode: str | None = None) -> dict:
                         except Exception as exc:  # noqa: BLE001
                             errors.append(f"box score {r['team']}: {exc}")
             if r["result"]:
-                updates.append((r["result"], r["actual"], iso_now(), date_iso, r["pick_id"]))
+                upd = (r["result"], r["actual"], iso_now(), date_iso, r["pick_id"])
+                if src_tbl == "top_log":
+                    updates_top.append(upd)
+                else:
+                    updates_pl.append(upd)
         all_out.append(r)
-    if updates:
+    if updates_top or updates_pl:
         with storage.connect() as con:
-            con.executemany(
-                "UPDATE top_log SET result = ?, actual = ?, graded_at = ? WHERE date = ? AND pick_id = ?",
-                updates,
-            )
+            if updates_top:
+                con.executemany(
+                    "UPDATE top_log SET result = ?, actual = ?, graded_at = ? WHERE date = ? AND pick_id = ?",
+                    updates_top,
+                )
+            if updates_pl:
+                con.executemany(
+                    "UPDATE pick_log SET result = ?, actual = ?, graded_at = ? WHERE date = ? AND pick_id = ?",
+                    updates_pl,
+                )
 
     counts_by_mode = {m: _counts_for([x for x in all_out if x["mode"] == m]) for m in MODES}
     filtered = [x for x in all_out if x["mode"] == mode] if mode in MODES else all_out
     return {
         "date": date_iso,
         "mode": mode or "all",
+        "scope": sc,
         "rows": filtered,
         "counts": _counts_for(filtered),
         "counts_by_mode": counts_by_mode,
         "errors": errors,
-        "late": bool(rows["late"].max()),
-        "frozen": bool(rows["frozen"].max()),
+        "late": bool(rows["late"].max()) if "late" in rows.columns else False,
+        "frozen": bool(rows["frozen"].max()) if "frozen" in rows.columns else False,
     }
 
 
@@ -357,13 +424,36 @@ def _agg(g: pd.DataFrame) -> dict:
     }
 
 
-def history(days: int = 30, mode: str | None = None) -> dict:
+def history(days: int = 30, mode: str | None = None, scope: str = "top") -> dict:
+    sc = scope if scope in SCOPES else "top"
     since = (today_local() - timedelta(days=days)).isoformat()
-    df_all = storage.query("SELECT * FROM top_log WHERE date >= ? ORDER BY date DESC, rank", (since,))
-    if not df_all.empty:
-        if "mode" not in df_all.columns:
-            df_all["mode"] = "derecha"
-        df_all["mode"] = df_all["mode"].fillna("derecha")
+    # Siempre cargamos "all" para calcular by_scope y by_mode consistentemente
+    df_union = _load_scope_rows("WHERE date >= ?", (since,), "all")
+    if not df_union.empty:
+        df_union = df_union.sort_values(["date", "p_model"], ascending=[False, False]).copy()
+        df_union["rank"] = df_union.groupby(["date", "mode"]).cumcount() + 1
+
+    # Para by_scope respetamos el filtro de modo activo
+    df_mode_all = df_union[df_union["mode"] == mode] if (not df_union.empty and mode in MODES) else df_union
+    by_scope: dict[str, dict | None] = {}
+    for sk, cond in (
+        ("all", lambda d: d),
+        ("top", lambda d: d[d["_src"] == "top_log"]),
+        ("other", lambda d: d[d["tier"] == "JUSTO"]),
+    ):
+        if df_mode_all.empty:
+            by_scope[sk] = None
+        else:
+            sub_s = cond(df_mode_all)
+            gs = sub_s[sub_s["result"].isin(["WIN", "LOSS", "PUSH"])]
+            by_scope[sk] = _agg(gs) if not gs.empty else None
+
+    if sc == "top":
+        df_all = df_union[df_union["_src"] == "top_log"].copy() if not df_union.empty else df_union
+    elif sc == "other":
+        df_all = df_union[df_union["tier"] == "JUSTO"].copy() if not df_union.empty else df_union
+    else:
+        df_all = df_union
 
     by_mode: dict[str, dict | None] = {}
     pending_by_mode: dict[str, int] = {}
@@ -382,8 +472,10 @@ def history(days: int = 30, mode: str | None = None) -> dict:
     out = {
         "days": days,
         "mode": mode or "all",
+        "scope": sc,
         "overall": _agg(g) if not g.empty else None,
         "by_mode": by_mode,
+        "by_scope": by_scope,
         "pending_by_mode": pending_by_mode,
         "by": {},
         "daily": [],

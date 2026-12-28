@@ -18,19 +18,12 @@ MIN_CAL_SAMPLES = 2000
 
 
 # ------------------------------------------------------------------ registrar
-def log_picks(date_iso: str, picks: list[dict]) -> int:
-    """Guarda el lado favorito del modelo para cada jugador-mercado con línea REAL.
+def log_picks(date_iso: str, picks: list[dict], parlay_picks: list[dict] | None = None) -> int:
+    """Guarda el lado favorito del modelo para cada jugador-mercado real (Derechas + Líneas bajas).
 
     Se sobrescribe mientras el partido no empieza (queda la última foto antes del juego)
     y nunca se toca una vez calificado.
     """
-    if not picks:
-        return 0
-    df = pd.DataFrame(picks)
-    df = df[df["line_source"] == "mercado"]
-    if df.empty:
-        return 0
-    df = df.sort_values("p_model", ascending=False).drop_duplicates(["player_id", "market"])
     now = datetime.now(timezone.utc)
 
     def started(s):
@@ -39,20 +32,59 @@ def log_picks(date_iso: str, picks: list[dict]) -> int:
         except ValueError:
             return False
 
-    df = df[~df["start_utc"].map(started)]
     locked = storage.query("SELECT pick_id FROM pick_log WHERE date = ? AND result IS NOT NULL", (date_iso,))
-    if not locked.empty:
-        df = df[~df["id"].isin(set(locked["pick_id"]))]
-    if df.empty:
+    locked_ids = set(locked["pick_id"]) if not locked.empty else set()
+    parts: list[pd.DataFrame] = []
+
+    if picks:
+        df = pd.DataFrame(picks)
+        df = df[df["line_source"] == "mercado"]
+        if not df.empty:
+            df = df.sort_values("p_model", ascending=False).drop_duplicates(["player_id", "market"])
+            df = df[~df["start_utc"].map(started)]
+            if locked_ids:
+                df = df[~df["id"].isin(locked_ids)]
+            if not df.empty:
+                parts.append(pd.DataFrame({
+                    "date": date_iso, "pick_id": df["id"], "player_id": df["player_id"], "player": df["player"],
+                    "team": df["team"], "opp": df["opp"], "market": df["market"], "side": df["side"],
+                    "line": df["line"], "odds_dec": df["odds_dec"], "book": df["book"], "p_model": df["p_model"],
+                    "p_precal": df["p_precal"], "p_market": df["p_market"], "conf": df["conf"], "tier": df["tier"],
+                    "risk": df["risk"], "consistent": df["consistent"].astype(int), "logged_at": iso_now(),
+                    "mode": "derecha", "parlay_score": None, "is_real_alt": None, "start_utc": df["start_utc"],
+                    "result": None, "actual": None, "graded_at": None,
+                }))
+
+    if parlay_picks:
+        pdf = pd.DataFrame(parlay_picks)
+        if not pdf.empty:
+            has_real = "is_real_alt" in pdf.columns and pdf["is_real_alt"].fillna(False).astype(bool).any()
+            if has_real:
+                pdf = pdf[pdf["is_real_alt"].fillna(False).astype(bool)]
+            elif "parent_line_source" in pdf.columns:
+                pdf = pdf[pdf["parent_line_source"] == "mercado"]
+            pdf = pdf[pdf["status"] != "OUT"]
+            if not pdf.empty:
+                pdf = pdf.sort_values(["p_model", "parlay_score"], ascending=False).drop_duplicates(["player_id", "market"])
+                pdf = pdf[~pdf["start_utc"].map(started)]
+                if locked_ids:
+                    pdf = pdf[~pdf["id"].isin(locked_ids)]
+                if not pdf.empty:
+                    parts.append(pd.DataFrame({
+                        "date": date_iso, "pick_id": pdf["id"], "player_id": pdf["player_id"], "player": pdf["player"],
+                        "team": pdf["team"], "opp": pdf["opp"], "market": pdf["market"], "side": pdf["side"],
+                        "line": pdf["line"], "odds_dec": pdf["odds_dec"], "book": pdf["book"], "p_model": pdf["p_model"],
+                        "p_precal": None, "p_market": None, "conf": pdf["parlay_score"], "tier": pdf["tier"],
+                        "risk": pdf["risk"], "consistent": (pdf["tier"] != "JUSTO").astype(int), "logged_at": iso_now(),
+                        "mode": "parlay_baja", "parlay_score": pdf["parlay_score"],
+                        "is_real_alt": pdf["is_real_alt"].fillna(False).astype(int) if "is_real_alt" in pdf.columns else 0,
+                        "start_utc": pdf["start_utc"],
+                        "result": None, "actual": None, "graded_at": None,
+                    }))
+
+    if not parts:
         return 0
-    out = pd.DataFrame({
-        "date": date_iso, "pick_id": df["id"], "player_id": df["player_id"], "player": df["player"],
-        "team": df["team"], "opp": df["opp"], "market": df["market"], "side": df["side"],
-        "line": df["line"], "odds_dec": df["odds_dec"], "book": df["book"], "p_model": df["p_model"],
-        "p_precal": df["p_precal"], "p_market": df["p_market"], "conf": df["conf"], "tier": df["tier"],
-        "risk": df["risk"], "consistent": df["consistent"].astype(int), "logged_at": iso_now(),
-        "result": None, "actual": None, "graded_at": None,
-    })
+    out = pd.concat(parts, ignore_index=True)
     return storage.upsert_df("pick_log", out)
 
 
@@ -120,7 +152,7 @@ def _pav(x: np.ndarray, y: np.ndarray) -> tuple[list, list]:
 
 def fit_calibration() -> dict:
     df = storage.query("SELECT p_precal, result FROM pick_log WHERE result IN ('WIN', 'LOSS') "
-                       "AND p_precal IS NOT NULL")
+                       "AND p_precal IS NOT NULL AND COALESCE(mode, 'derecha') = 'derecha'")
     n = len(df)
     if n < MIN_CAL_SAMPLES:
         info = {"n": n, "active": False}
